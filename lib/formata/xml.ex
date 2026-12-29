@@ -1,0 +1,78 @@
+defmodule Formata.XML do
+  @moduledoc """
+  Native XML 1.0 documents and ordered mixed content, with UTF-8 binary names.
+  The same parser drives `decode/2` and `Formata.XML.Stream`. No external
+  resources are loaded. DTDs and user-defined entities are unsupported.
+
+      iex> {:ok, doc} = Formata.XML.decode(~s(<p id="7">Hello <b>world</b>!</p>))
+      iex> Formata.XML.attribute(doc, "id")
+      "7"
+      iex> Formata.XML.text(doc)
+      "Hello world!"
+      iex> Formata.XML.encode(doc)
+      {:ok, ~s(<p id="7">Hello <b>world</b>!</p>)}
+
+  Text and attribute values stay strings. Use `Formata.XML.Query` to select
+  content by expanded name, then project values explicitly for another codec
+  or schema. A binary selector matches only a name without a namespace.
+  A tuple `{uri, local}` matches a name in that namespace, regardless of prefix.
+
+  ## Options
+
+    * `:max_bytes` — input or serialized output bytes (default 16 MiB).
+    * `:max_depth` — maximum element depth (root 0, default 128).
+    * `:max_nodes` — total elements, text, comments, processing instructions
+      and CDATA sections (default 100,000).
+    * `:max_attributes` — attributes per element, including namespace
+      declarations (default 256).
+
+  XML end-of-line and attribute normalization apply. The AST preserves
+  element order, CDATA boundaries and comments, not original quoting,
+  entity spelling, empty-tag style or whitespace outside the document element.
+  """
+
+  alias Formata.XML.{Document, Element, Encoder, Limits, Mapping, Parser, Query}
+  @type errors :: [Formata.Error.t(), ...]
+
+  @doc "Decodes one complete document."
+  @spec decode(binary, keyword) :: {:ok, Document.t()} | {:error, errors}
+  def decode(input, opts \\ []) when is_binary(input) and is_list(opts) do
+    with {:ok, limits} <- Limits.parse(opts), do: Parser.decode(input, limits)
+  end
+
+  @doc "Serializes a document or standalone root element to UTF-8."
+  @spec encode(term, keyword) :: {:ok, binary} | {:error, errors}
+  def encode(value, opts \\ []) do
+    with {:ok, iodata} <- encode_to_iodata(value, opts), do: {:ok, IO.iodata_to_binary(iodata)}
+  end
+
+  @doc "Serializes a document or standalone root element without flattening the output."
+  @spec encode_to_iodata(term, keyword) :: {:ok, iodata} | {:error, errors}
+  def encode_to_iodata(value, opts \\ []) when is_list(opts) do
+    with {:ok, limits} <- Limits.parse(opts), do: Encoder.encode_to_iodata(value, limits)
+  end
+
+  @doc "Projects a document into the reversible JSON representation in Formata.XML.Mapping."
+  @spec to_map(term, keyword) :: {:ok, map} | {:error, errors}
+  defdelegate to_map(document, opts \\ []), to: Mapping
+
+  @doc "Reconstructs a document from the representation in Formata.XML.Mapping."
+  @spec from_map(term, keyword) :: {:ok, Document.t()} | {:error, errors}
+  defdelegate from_map(map, opts \\ []), to: Mapping
+
+  @doc "Returns direct child elements matching an expanded name."
+  @spec children(Query.source(), Query.selector()) :: [Element.t()]
+  defdelegate children(source, selector), to: Query
+
+  @doc "Returns a matching attribute's value, or nil."
+  @spec attribute(Query.source(), Query.selector()) :: String.t() | nil
+  defdelegate attribute(source, selector), to: Query
+
+  @doc "Returns the first matching child's text, or nil."
+  @spec child_text(Query.source(), Query.selector()) :: String.t() | nil
+  defdelegate child_text(source, selector), to: Query
+
+  @doc "Returns all descendant character data in document order."
+  @spec text(Query.source()) :: String.t()
+  defdelegate text(source), to: Query
+end

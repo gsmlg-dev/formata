@@ -24,9 +24,9 @@ defmodule Formata.Error do
     * `:backend` - the module that produced or detected the failure
       (`Formata.JSON.Backend`, `Formata.TOML`, `Formata.YAML.Reader`, `Formata.YAML.Writer`, `Formata.NativeSchema`,
       `Formata.JSONSchema`, or a Formata module for checks Formata performs).
-    * `:format` - the codec format (`:json`, `:json5`, `:toml`, `:yaml`) when relevant.
+    * `:format` - the codec format (`:json`, `:json5`, `:toml`, `:yaml`, `:xml`) when relevant.
     * `:path` - the data path as a list of map keys and list indexes
-      (`[]` is the root).
+      (`[]` is the root). XML parse errors list the open element names.
     * `:schema_path` - the schema location when it is known.
     * `:location` - `%{line: pos_integer, column: pos_integer}` and/or
       `%{offset: non_neg_integer}` only when the backend supplies them;

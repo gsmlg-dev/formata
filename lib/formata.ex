@@ -2,7 +2,7 @@ defmodule Formata do
   @moduledoc """
   Composable data codecs, schemas, and validation for Elixir.
 
-  Formata decodes and encodes JSON, JSON5, TOML, and YAML, validates data against
+  Formata decodes and encodes JSON, JSON5, TOML, YAML, and XML, validates data against
   native (`Formata.NativeSchema`) schemas or JSON Schema documents
   (`Formata.JSONSchema`), and applies explicit transformations.
 
@@ -32,8 +32,8 @@ defmodule Formata do
   @doc """
   Decodes a document.
 
-  `format` is `:json`, `:json5`, `:toml`, `:yaml`, or a `Formata.Codec` module; `opts`
-  are passed to the codec.
+  `format` is `:json`, `:json5`, `:toml`, `:yaml`, `:xml`, or a `Formata.Codec` module.
+  Options are passed to the codec. XML returns a `Formata.XML.Document`.
 
       iex> Formata.decode("name: Ada", :yaml)
       {:ok, %{"name" => "Ada"}}

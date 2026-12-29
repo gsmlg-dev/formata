@@ -1,0 +1,22 @@
+defmodule Formata.XML.Limits do
+  @moduledoc false
+  @defaults %{
+    max_bytes: 16 * 1024 * 1024,
+    max_depth: 128,
+    max_nodes: 100_000,
+    max_attributes: 256
+  }
+
+  def parse(opts) do
+    specs = [
+      {:max_bytes, &(is_integer(&1) and &1 > 0), "a positive integer"},
+      {:max_depth, &(is_integer(&1) and &1 >= 0), "a non-negative integer"},
+      {:max_nodes, &(is_integer(&1) and &1 > 0), "a positive integer"},
+      {:max_attributes, &(is_integer(&1) and &1 >= 0), "a non-negative integer"}
+    ]
+
+    with :ok <- Formata.Codec.check_options(opts, specs, backend: Formata.XML, format: :xml) do
+      {:ok, Map.merge(@defaults, Map.new(opts))}
+    end
+  end
+end

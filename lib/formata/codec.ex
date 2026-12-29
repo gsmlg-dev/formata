@@ -10,13 +10,15 @@ defmodule Formata.Codec do
   | `:json5` | `Formata.Codec.JSON5` | `Formata.Codec.JSON5` (native) | `Formata.Codec.JSON5` (native) |
   | `:toml` | `Formata.Codec.TOML`  | `Formata.TOML` (gsmlg_toml) | `Formata.Codec.TOML.Encoder` |
   | `:yaml` | `Formata.Codec.YAML`  | `Formata.YAML.Reader`     | `Formata.YAML.Writer`                      |
+  | `:xml` | `Formata.Codec.XML` | `Formata.XML` | `Formata.XML` |
 
   A custom codec is any module implementing this behaviour; pass the module
   wherever a format atom is accepted.
 
   ## Portable value domain
 
-  Decoders return ordinary Elixir terms:
+  XML uses an ordered `Formata.XML.Document` tree. The other built-in
+  codecs use the following portable Elixir values:
 
   | Value                 | Elixir representation                                  |
   | --------------------- | ------------------------------------------------------ |
@@ -44,7 +46,7 @@ defmodule Formata.Codec do
 
   alias Formata.Error
 
-  @type format :: :json | :json5 | :toml | :yaml | module
+  @type format :: :json | :json5 | :toml | :yaml | :xml | module
   @type result(t) :: {:ok, t} | {:error, [Error.t(), ...]}
 
   @doc "Returns the format name used in errors."
@@ -60,7 +62,8 @@ defmodule Formata.Codec do
     json: Formata.Codec.JSON,
     json5: Formata.Codec.JSON5,
     toml: Formata.Codec.TOML,
-    yaml: Formata.Codec.YAML
+    yaml: Formata.Codec.YAML,
+    xml: Formata.Codec.XML
   }
 
   @doc """
@@ -69,7 +72,8 @@ defmodule Formata.Codec do
       iex> Formata.Codec.fetch(:json)
       {:ok, Formata.Codec.JSON}
 
-      iex> {:error, [%Formata.Error{kind: :unsupported, code: :unknown_format}]} = Formata.Codec.fetch(:xml)
+      iex> {:ok, Formata.Codec.XML} = Formata.Codec.fetch(:xml)
+      iex> {:error, [%Formata.Error{kind: :unsupported, code: :unknown_format}]} = Formata.Codec.fetch(:unknown)
   """
   @spec fetch(format) :: {:ok, module} | {:error, [Error.t(), ...]}
   def fetch(format) when is_map_key(@builtin, format), do: {:ok, Map.fetch!(@builtin, format)}
@@ -82,7 +86,7 @@ defmodule Formata.Codec do
       Error.error(
         :unsupported,
         :unknown_format,
-        "unknown format #{inspect(module)}; expected :json, :json5, :toml, :yaml, or a Formata.Codec module",
+        "unknown format #{inspect(module)}; expected :json, :json5, :toml, :yaml, :xml, or a Formata.Codec module",
         details: %{format: module, supported: Map.keys(@builtin)}
       )
     end

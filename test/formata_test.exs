@@ -112,7 +112,9 @@ defmodule FormataTest do
     assert {:error, [%Error{kind: :transform}]} =
              Formata.Transform.stringify_keys(%{:a => 1, "a" => 2})
 
-    assert {:error, [%Error{kind: :unsupported}]} = Formata.decode("x", :xml)
+    assert {:error, [%Error{kind: :unsupported, code: :unknown_format}]} =
+             Formata.decode("x", :unknown)
+
     assert {:error, [%Error{kind: :unsupported}]} = Formata.validate(%{}, schema, unknown: :strip)
 
     {:ok, coercing} = Schema.native(%{"n" => {:coerce, :integer}})

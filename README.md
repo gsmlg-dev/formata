@@ -4,7 +4,7 @@ Composable data codecs, schemas, and validation for Elixir.
 
 Formata decodes and encodes **JSON** (with opt-in comments and trailing
 commas, and an incremental parser for streamed output), **JSON5**, **TOML**,
-and **YAML**, validates data
+**YAML**, and **XML**. It validates data
 against **native schemas** (`Formata.NativeSchema`) or **JSON Schema** documents
 (Draft 7 and Draft 2020-12, via `Formata.JSONSchema`), and reads image
 metadata with `Formata.ImageInfo`. It keeps every lossy step explicit.
@@ -116,7 +116,7 @@ iex> Formata.convert(~s({"name": "api", "debug": null}), :json, :toml, transform
 | `Formata.cast(data, schema, opts \\ [])` | `{:ok, data}` |
 | `Formata.Transform.*` | `{:ok, data}` |
 
-`format` is `:json`, `:json5`, `:toml`, `:yaml`, or a module implementing
+`format` is `:json`, `:json5`, `:toml`, `:yaml`, `:xml`, or a module implementing
 `Formata.Codec`. `kind` is `:native` or `:json_schema`
 (`Formata.Schema.native/2` and `Formata.Schema.json_schema/2` are shortcuts).
 
@@ -400,9 +400,56 @@ invalid options raise `Formata.Error`, and unsupported values retain Elixir
 JSON's encoding exceptions. `Formata.decode/3` and `Formata.encode/3` keep
 their portable domain and options.
 
+## XML documents and streaming
+
+The native Elixir XML codec parses one UTF-8 XML 1.0 document into a
+`Formata.XML.Document`. Each element has a resolved name, ordered attributes,
+local namespace declarations, and ordered children. The tree keeps repeated
+elements, mixed text, CDATA, comments, and processing instructions. Text and
+attribute values stay strings, including leading zeroes.
+
+```elixir
+iex> xml = ~s(<feed xmlns="urn:items"><item id="007">a<b>b</b>c</item></feed>)
+iex> {:ok, doc} = Formata.decode(xml, :xml)
+iex> [item] = Formata.XML.children(doc, {"urn:items", "item"})
+iex> Formata.XML.attribute(item, "id")
+"007"
+iex> Formata.XML.text(item)
+"abc"
+iex> Formata.encode(doc, :xml)
+{:ok, ~s(<feed xmlns="urn:items"><item id="007">a<b>b</b>c</item></feed>)}
+```
+
+Select names by `{namespace_uri, local_name}` regardless of prefix. A string
+selector matches an unqualified name with no namespace. The default namespace
+applies only to elements. Encoding accepts a document or a self-contained
+root element. XML whitespace normalization applies. Quote style, entity
+spelling, empty-tag syntax, and spacing outside the root may change.
+
+For JSON interchange use the explicit, reversible `Formata.XML.Mapping`
+representation. To validate application data, first project the fields you
+need into a map and pass it to `Formata.validate/3`.
+
+```elixir
+iex> {:ok, json} = Formata.convert("<r>a<b/>c</r>", :xml, :json, transforms: [&Formata.XML.to_map/1])
+iex> Formata.convert(json, :json, :xml, transforms: [&Formata.XML.from_map/1])
+{:ok, "<r>a<b/>c</r>"}
+```
+
+`Formata.XML.Stream.decode_stream/2` accepts an enumerable of binary chunks
+and yields events. For manual control use `new/1`, `feed/2`, and `finish/1`.
+Only a successful finish confirms a complete document. The streaming parser
+retains the open element stack and the current unfinished token.
+
+Per-call defaults are `max_bytes: 16_777_216`, `max_depth: 128` (root at
+zero), `max_nodes: 100_000`, and `max_attributes: 256` per element, including
+namespace declarations. The parser accepts the five predefined entities and
+numeric character references. It rejects DOCTYPE and user-defined entities,
+never loads external resources, and performs no DTD or XSD validation.
+
 ## Codecs and value domains
 
-Decoded data uses ordinary Elixir terms. Document keys stay strings and
+The four value codecs below use ordinary Elixir terms. Document keys stay strings and
 Formata never creates atoms from document content. An absent field is absent
 from the map; an explicit null is `nil`.
 
@@ -419,14 +466,14 @@ from the map; an explicit null is `nil`.
 
 Policies:
 
-* **Duplicate keys** are rejected by every decoder, compared after unescaping
+* **Duplicate keys** are rejected by each value decoder, compared after unescaping
   (`:duplicate_key`, or the TOML decoder's syntax error).
 * **YAML** is single-document: multiple documents are rejected
   (`:multiple_documents`); an empty stream/document decodes to `nil`, and
   `{}` remains a map. Plain implicit `<<` keys are rejected as a merge
   convention; quoted `"<<"` and explicitly tagged `!!str <<` are ordinary
   string keys. Anchors/aliases are expanded within per-call limits. Comments,
-  formatting, anchors, and key order are not preserved by any codec.
+  formatting, anchors, and key order are discarded during YAML decoding.
 * **Encoding** rejects every value outside the target's domain with an
   `:encode` error and its path (`:unrepresentable`, `:invalid_key`,
   `:invalid_root`, `:out_of_range`). Nothing is dropped, stringified, replaced,

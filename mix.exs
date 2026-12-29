@@ -67,7 +67,22 @@ defmodule Formata.MixProject do
           Formata.Codec.JSON.Stream,
           Formata.Codec.JSON5,
           Formata.Codec.TOML,
-          Formata.Codec.YAML
+          Formata.Codec.YAML,
+          Formata.Codec.XML
+        ],
+        XML: [
+          Formata.XML,
+          Formata.XML.Stream,
+          Formata.XML.Query,
+          Formata.XML.Mapping,
+          Formata.XML.Document,
+          Formata.XML.Element,
+          Formata.XML.Name,
+          Formata.XML.Attribute,
+          Formata.XML.Declaration,
+          Formata.XML.Comment,
+          Formata.XML.CDATA,
+          Formata.XML.ProcessingInstruction
         ],
         Schemas: [
           Formata.Schema,

@@ -11,7 +11,9 @@ umbrella, schema AST, schema inference, or schema conversion.
 | --- | --- |
 | `Formata` | Public entry points: `decode/3`, `encode/3`, `convert/4`, `validate/3`, `cast/3` |
 | `Formata.Codec` | Codec behaviour, format lookup, shared value-domain checks |
-| `Formata.Codec.JSON` / `.JSON5` / `.TOML` / `.YAML` | Format adapters |
+| `Formata.Codec.JSON` / `.JSON5` / `.TOML` / `.YAML` / `.XML` | Format adapters |
+| `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
+| `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
 | `Formata.Codec.JSON.Stream` | Incremental single-document JSON parser (events) |
 | `Formata.Codec.JSON5` parser (internal `JSON5.Parser`) | JSON5 1.0.0 parser |
 | `Formata.Codec.TOML.Encoder` | Focused TOML 1.0.0 encoder |
@@ -36,7 +38,7 @@ umbrella, schema AST, schema inference, or schema conversion.
   `:unsupported`. Programming errors (wrong argument types, unknown compile
   options) raise.
 * `location` is set only from backend data (`Formata.JSON.Backend` byte offsets, `Formata.TOML`
-  line/column in messages, yamerl line/column).
+  line/column in messages, yamerl line/column, XML offset and line/column).
 * `validate/3` requires a compiled schema; compiling is never repeated per call.
 
 ## Forked backends
@@ -172,6 +174,50 @@ to imported definitions. The old fork conversion entry points remain private.
 * Special floats use the atoms produced by `Formata.TOML`
   (`:infinity`, `:negative_infinity`, `:nan`); YAML's `:"+inf"`/`:"-inf"` are
   normalized to them and converted back for `Formata.YAML.Writer`.
+
+### XML
+
+The UTF-8 XML 1.0 parser is implemented in Elixir. One lexer recognizes token
+boundaries across arbitrary chunks, including splits in UTF-8 characters,
+quoted attributes, and multi-byte delimiters. A single parser checks document
+order, name bindings, references, and budgets. The document builder folds
+events into ordered children. The streaming API returns events directly and
+can stop its producer on errors or early termination.
+
+Namespaces are resolved once the entire start tag is available. Local
+declarations are stored separately from ordinary attributes, and the parent
+scope is restored after each close. The encoder repeats name resolution to
+catch hand-built trees whose bindings would change on serialization. Inputs
+cannot define entities or trigger external resource lookup. Names remain
+binaries. Errors use zero-based original byte offsets and one-based lines and
+Unicode code point columns. CRLF counts as one line break.
+
+The tree is the XML data model. Explicit projections maintain child order even
+with repeated names, text, CDATA, and comments. Business schemas operate on
+fields chosen by the caller. The codec does not implement XPath, XSD, DTDs,
+or lexical preservation of the original byte stream.
+
+#### Reproducing the XML checks
+
+`mix test test/formata/xml test/formata/codec/xml_test.exs` covers the public
+codec, streaming, namespace rules, structural round trips, and independent
+checks with Python's standard XML parser. The tests use local fixtures only.
+
+For the optional [W3C XML test suite](https://www.w3.org/XML/Test/), run
+the following commands in a checkout with Python 3 and Mix available.
+
+```sh
+curl -fsSLO https://www.w3.org/XML/Test/xmlts20130923.tar.gz
+MIX_ENV=test python3 scripts/check_xml_conformance.py xmlts20130923.tar.gz
+```
+
+The script verifies the archive SHA-256, selects XML 1.0 Fifth Edition cases
+from eight catalogs, and excludes cases requiring DTDs, entity files, or
+namespace-unaware processing. Positive inputs must use UTF-8. The profile
+contains 68 well-formed and 239 malformed inputs. Each is tested whole and
+byte by byte. Accepted documents must also survive encoding and reparsing
+with the same tree. This is a scoped regression check, not a full XML
+conformance claim.
 
 ### JSON extensions (comments, trailing commas)
 

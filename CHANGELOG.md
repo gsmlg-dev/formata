@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native Elixir `:xml` codec for UTF-8 XML 1.0 with an ordered document tree,
+  namespace-aware queries, mixed content, and validated binary or iodata
+  output. There are no new runtime dependencies.
+- Incremental XML events and explicit, reversible JSON-compatible mappings.
+  The codec bounds bytes, nodes, depth, and attributes per element and
+  rejects DOCTYPE declarations and user-defined entities.
+
 ## [0.4.1] - 2026-11-27
 
 ### Fixed
