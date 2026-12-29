@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Native Elixir `:xml` codec for UTF-8 XML 1.0 with an ordered document tree,
