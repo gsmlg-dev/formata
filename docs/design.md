@@ -3,9 +3,10 @@
 ## Scope
 
 One Mix library and one Hex package (`formata`, namespace `Formata`) with no
-runtime dependencies. It composes backends that are maintained forks of
-existing packages (see "Forked backends"); it adds no processes, caches,
-umbrella, schema AST, schema inference, or schema conversion.
+runtime dependencies. It combines maintained forks of existing packages
+with native implementations such as the XML tools. Each schema backend owns
+its compiled representation. Validation uses immutable values and requires
+no processes or global caches.
 
 | Module | Responsibility |
 | --- | --- |
@@ -22,6 +23,7 @@ umbrella, schema AST, schema inference, or schema conversion.
 | `Formata.Schema` | `compile/3`, `check/3`, compiled-schema struct |
 | `Formata.Schema.Native` | `Formata.NativeSchema` adapter, pure-validation preflight, casting |
 | `Formata.Schema.JSONSchema` | `Formata.JSONSchema` adapter |
+| `Formata.Schema.XMLSchema` | Native XSD 1.0 subset compiler and XML tree validator |
 | `Formata.JSON` | Application/Phoenix/Plug JSON (strict decode, exact float callbacks, ordered objects, `JSON.Encoder`, pretty output) |
 | `Formata.ImageInfo` | Detect image formats and read MIME types, variants, and dimensions from binaries |
 | `Formata.Transform` | Explicit data transformations |
@@ -146,6 +148,41 @@ to imported definitions. The old fork conversion entry points remain private.
   every supported Elixir version (Elixir < 1.20's `URI.merge/2` requires a
   host).
 
+### XML Schema
+
+`Formata.Schema.compile(:xml_schema, source, opts)` builds an immutable
+`:xsd_1_0` schema from a single XML document. The compiler registers global
+elements, attributes, and types by expanded name before resolving references.
+It checks even unused declarations. Recursive element references retain
+symbolic links, while cycles in type derivation fail compilation. Includes,
+imports, and remote schema loading are unsupported.
+
+Complex types use `sequence`, `choice`, and `all` with occurrence bounds.
+The compiler checks for ambiguous element matches and stores repetition
+counts without expanding them into copies of a model. Validation checks
+attributes and children against declarations, including mixed content,
+extensions, `xsi:nil`, and a subset of `xsi:type`.
+
+Simple types separate lexical checks from value comparisons. For example,
+an integer fixed at `7` accepts `007` and retains the original text. Integer
+and decimal bounds are exact. Patterns in one restriction are alternatives,
+and successive restrictions must all match. Lists measure length in items,
+binary types in octets, and strings in Unicode code points. A union tries
+members in declaration order. The XSD name types and pattern
+escapes use the XML 1.0 Second Edition ranges referenced by
+[XSD 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/). The underlying XML
+parser retains its Fifth Edition rules. Validation never mutates the tree
+or inserts defaults.
+
+XML input limits apply to both schemas and instances. Compilation defaults
+to `max_components: 100_000` and `max_derivation_depth: 64`. Validation
+defaults to `max_operations: 2_000_000`. Simple types also bound expansion
+to 256 units, lists to 65,536 items, and each pattern to 4,096 source bytes.
+Exhausting a limit returns `:limit_exceeded`, including inside a union.
+
+Run `mix test test/formata/schema/xml_schema` for the local conformance
+fixtures, datatype checks, and pattern tests.
+
 ### Codecs
 
 * JSON: `Formata.JSON.Backend` silently keeps the last duplicate key; Formata decodes ordered
@@ -194,10 +231,11 @@ cannot define entities or trigger external resource lookup. Names remain
 binaries. Errors use zero-based original byte offsets and one-based lines and
 Unicode code point columns. CRLF counts as one line break.
 
-The tree is the XML data model. Explicit projections maintain child order even
-with repeated names, text, CDATA, and comments. Business schemas operate on
-fields chosen by the caller. The codec does not implement XSD, DTDs,
-or lexical preservation of the original byte stream.
+The tree is the XML data model. [XML Schema](#xml-schema) validation operates
+directly on that tree. Explicit projections maintain child order even with
+repeated names, text, CDATA, and comments. Business schemas operate on fields
+chosen by the caller. The codec excludes DTDs and does not preserve the
+lexical spelling of the original byte stream.
 
 #### Reproducing the XML checks
 

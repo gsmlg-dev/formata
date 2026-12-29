@@ -4,10 +4,10 @@ Composable data codecs, schemas, and validation for Elixir.
 
 Formata decodes and encodes **JSON** (with opt-in comments and trailing
 commas, and an incremental parser for streamed output), **JSON5**, **TOML**,
-**YAML**, and **XML**. It validates data
-against **native schemas** (`Formata.NativeSchema`) or **JSON Schema** documents
-(Draft 7 and Draft 2020-12, via `Formata.JSONSchema`), and reads image
-metadata with `Formata.ImageInfo`. It keeps every lossy step explicit.
+**YAML**, and **XML**. It validates data against **native schemas**
+(`Formata.NativeSchema`), **JSON Schema** (Draft 7 and Draft 2020-12), and
+**XML Schema** (a subset of XSD 1.0). It also reads image metadata with
+`Formata.ImageInfo`. It keeps every lossy step explicit.
 
 It is a plain functional library: no processes, no global state, no caches.
 
@@ -25,9 +25,9 @@ Requires Elixir 1.18 or later (the forked schema backends use Elixir 1.18's
 built-in `JSON` module) and Erlang/OTP 28 or later. CI covers the minimum
 (Elixir 1.18 on OTP 28) and Elixir 1.20 on OTP 28.
 
-Formata has **no runtime dependencies**. Its backends are maintained forks,
-renamed into the `Formata` namespace so they never clash with the original
-packages in your project: `Formata.JSON.Backend` (from `jason`), `Formata.TOML`
+Formata has **no runtime dependencies**. The XML tools are written in Elixir.
+The maintained forks use the `Formata` namespace so they can coexist with
+the original packages. They include `Formata.JSON.Backend` (from `jason`), `Formata.TOML`
 (`gsmlg_toml`), `Formata.YAML.Reader` and `formata_yaml` (`yaml_elixir`,
 `yamerl`), `Formata.YAML.Writer` (`ymlr`), `Formata.NativeSchema`
 (`backplane_schema`), `Formata.JSONSchema` (`backplane_json_schema`),
@@ -117,8 +117,8 @@ iex> Formata.convert(~s({"name": "api", "debug": null}), :json, :toml, transform
 | `Formata.Transform.*` | `{:ok, data}` |
 
 `format` is `:json`, `:json5`, `:toml`, `:yaml`, `:xml`, or a module implementing
-`Formata.Codec`. `kind` is `:native` or `:json_schema`
-(`Formata.Schema.native/2` and `Formata.Schema.json_schema/2` are shortcuts).
+`Formata.Codec`. The schema kinds are `:native`, `:json_schema`, and
+`:xml_schema`. Each has a shortcut on `Formata.Schema` with the same name.
 
 The operations above report expected failures as `{:error, errors}` with a
 non-empty list of `%Formata.Error{}`.
@@ -139,15 +139,10 @@ Formata.ImageInfo.info(image)
 
 ## Schemas
 
-Formata keeps the two schema systems separate. A JSON Schema document is
-always validated by `Formata.JSONSchema` itself, never converted into a
-native schema; native schemas are never exported to JSON Schema in order to
-validate data. Explicit native schema interchange uses the conservative
-operations described below.
-
-A compiled `%Formata.Schema{}` records its `kind`, `dialect` (JSON Schema
-only), `backend`, and the backend's `compiled` representation. Compile once and
-reuse it.
+Each schema kind has its own compiler and validator. A compiled
+`%Formata.Schema{}` records its `kind`, `dialect` (`nil` for native schemas),
+`backend`, and the backend's `compiled` representation. Compile once and
+reuse it. Conversion between schema languages is always explicit.
 
 ### Native schemas
 
@@ -226,6 +221,45 @@ exhaustion returns `:limit_exceeded`, and invalid options return
 `:invalid_option`. `check_document/2` checks document shape and structural
 limits; ordinary `Schema.check/3` does not perform an eager reference audit.
 
+### XML Schema
+
+Compile a self-contained XSD 1.0 schema and validate XML directly. Both the
+schema and the instance can be UTF-8 binaries, `%Formata.XML.Document{}`
+values, or standalone `%Formata.XML.Element{}` values.
+
+```elixir
+iex> xsd = """
+...> <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+...>   <xs:element name="quantity" type="xs:positiveInteger"/>
+...> </xs:schema>
+...> """
+iex> {:ok, schema} = Formata.Schema.xml_schema(xsd)
+iex> schema.dialect
+:xsd_1_0
+iex> {:ok, doc} = Formata.decode("<quantity>007</quantity>", :xml)
+iex> Formata.validate(doc, schema)
+:ok
+iex> {:error, [error]} = Formata.validate("<quantity>0</quantity>", schema)
+iex> {error.kind, error.path}
+{:validation, []}
+```
+
+`Formata.Schema.xml_schema(xsd, opts)` calls
+`Formata.Schema.compile(:xml_schema, xsd, opts)`. To check the schema alone,
+use `Formata.Schema.check(:xml_schema, xsd, opts)`.
+
+`Formata.Schema.XMLSchema` supports namespace-aware elements and attributes,
+simple type restrictions, lists, unions, complex types, and occurrence
+constraints on `sequence`, `choice`, and `all`. It checks `xsi:nil` and accepts
+`xsi:type` for the declared type, named extensions, and declarations of
+`xs:anyType`. It never loads external schemas. Includes, imports, wildcards,
+identity constraints, and XSD 1.1 assertions are unsupported. Validation
+reports the first error. An empty path refers to the root element.
+
+The [XML input limits](#xml-documents-and-streaming) apply to both inputs.
+Compilation also defaults to `max_components: 100_000` and
+`max_derivation_depth: 64`. Validation defaults to `max_operations: 2_000_000`.
+
 ## Pure validation versus casting
 
 `Formata.validate/3` checks data exactly as given and returns `:ok` or errors.
@@ -251,8 +285,8 @@ return `:ok` or an error; one that returns a new value is reported as
 
 `Formata.cast/3` runs the full native engine: defaults, coercion, constraint
 checks, then transforms (see `Formata.Schema.Native` for the exact order).
-JSON Schema annotations such as `default` are never applied; `cast/3` with a
-JSON Schema returns `:unsupported`.
+`cast/3` returns an `:unsupported` error for JSON Schema and XML Schema.
+Validation leaves XML text intact and inserts no defaults into JSON or XML.
 
 ### Unknown fields (native schemas)
 
@@ -426,9 +460,10 @@ applies only to elements. Encoding accepts a document or a self-contained
 root element. XML whitespace normalization applies. Quote style, entity
 spelling, empty-tag syntax, and spacing outside the root may change.
 
-For JSON interchange use the explicit, reversible `Formata.XML.Mapping`
-representation. To validate application data, first project the fields you
-need into a map and pass it to `Formata.validate/3`.
+For [XML Schema](#xml-schema) validation, pass the document directly to
+`Formata.validate/3`. For native business rules, project the fields you need
+into a map. For JSON interchange use the explicit, reversible
+`Formata.XML.Mapping` representation.
 
 ```elixir
 iex> {:ok, json} = Formata.convert("<r>a<b/>c</r>", :xml, :json, transforms: [&Formata.XML.to_map/1])
@@ -444,8 +479,9 @@ retains the open element stack and the current unfinished token.
 Per-call defaults are `max_bytes: 16_777_216`, `max_depth: 128` (root at
 zero), `max_nodes: 100_000`, and `max_attributes: 256` per element, including
 namespace declarations. The parser accepts the five predefined entities and
-numeric character references. It rejects DOCTYPE and user-defined entities,
-never loads external resources, and performs no DTD or XSD validation.
+numeric character references. It rejects DOCTYPE and user-defined entities
+and never loads external resources. XSD validation runs separately on a
+complete document or standalone element.
 
 ### XPath queries
 

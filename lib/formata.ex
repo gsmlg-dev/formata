@@ -3,8 +3,7 @@ defmodule Formata do
   Composable data codecs, schemas, and validation for Elixir.
 
   Formata decodes and encodes JSON, JSON5, TOML, YAML, and XML, validates data against
-  native (`Formata.NativeSchema`) schemas or JSON Schema documents
-  (`Formata.JSONSchema`), and applies explicit transformations.
+  native schemas, JSON Schema or XML Schema documents, and applies explicit transformations.
 
       iex> {:ok, schema} = Formata.Schema.native(%{"port" => {:required, {:integer, gte: 1}}})
       iex> {:ok, data} = Formata.decode(~s({"port": 8080}), :json)
@@ -99,6 +98,8 @@ defmodule Formata do
 
   ## Options
 
+    * For XML schemas, pass XML text or a tree. See `Formata.Schema.XMLSchema`
+      for validation limits.
     * `unknown: :allow | :reject` - native schemas only (default `:allow`).
       JSON Schemas accept no options; their own `additionalProperties` /
       `unevaluatedProperties` apply.
@@ -120,6 +121,9 @@ defmodule Formata do
   def validate(data, %Schema{kind: :json_schema} = schema, opts) when is_list(opts),
     do: Formata.Schema.JSONSchema.validate(schema, data, opts)
 
+  def validate(data, %Schema{kind: :xml_schema} = schema, opts),
+    do: Formata.Schema.XMLSchema.validate(schema, data, opts)
+
   @doc """
   Validates and transforms data with a native schema.
 
@@ -127,7 +131,7 @@ defmodule Formata do
   fields per `unknown: :strip | :allow | :reject` (default `:strip`). See
   `Formata.Schema.Native` for the order of operations. Returns `{:ok, data}`.
 
-  JSON Schemas define no transformations, so casting with one returns an
+  XML and JSON Schemas define no transformations, so casting with one returns an
   `:unsupported` error.
 
       iex> {:ok, schema} = Formata.Schema.native(%{"page" => {:coerce, :integer}})
@@ -139,6 +143,13 @@ defmodule Formata do
 
   def cast(data, %Schema{kind: :native} = schema, opts) when is_list(opts),
     do: Formata.Schema.Native.cast(schema, data, opts)
+
+  def cast(_data, %Schema{kind: :xml_schema}, _opts) do
+    Error.error(:unsupported, :cast_unsupported, "use Formata.validate/3 with XML Schema",
+      backend: Formata.Schema.XMLSchema,
+      format: :xml
+    )
+  end
 
   def cast(_data, %Schema{kind: :json_schema}, _opts) do
     Error.error(

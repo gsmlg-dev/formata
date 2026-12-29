@@ -90,6 +90,7 @@ defmodule Formata.MixProject do
           Formata.Schema,
           Formata.Schema.Native,
           Formata.Schema.JSONSchema,
+          Formata.Schema.XMLSchema,
           Formata.NativeSchema,
           Formata.NativeSchema.Error,
           Formata.NativeSchema.Walker

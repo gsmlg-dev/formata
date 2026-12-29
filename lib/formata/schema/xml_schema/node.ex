@@ -1,0 +1,181 @@
+defmodule Formata.Schema.XMLSchema.Node do
+  @moduledoc false
+
+  alias Formata.Error
+  alias Formata.Schema.XMLSchema
+  alias Formata.Schema.XMLSchema.Names
+  alias Formata.XML.{CDATA, Element, Name, Namespaces}
+
+  @xsd "http://www.w3.org/2001/XMLSchema"
+  @xml "http://www.w3.org/XML/1998/namespace"
+
+  # XML nodes store only local namespace declarations. Resolve QName-valued
+  # schema attributes in their lexical scope, including the default binding.
+  def read(element, inherited \\ Namespaces.initial(), path \\ []) do
+    %Element{name: name, namespaces: ns, attributes: attrs} = element
+    node = %{tag: name.local, scope: scope(inherited, ns), path: path, raw: element}
+
+    if name.uri != @xsd, do: fail(node, :invalid_schema, "expected an XML Schema component")
+
+    values =
+      Enum.reduce(attrs, %{}, fn
+        %{name: %{uri: nil, local: key}, value: value}, acc ->
+          Map.put(
+            acc,
+            key,
+            if(key in ["value", "fixed", "default"], do: value, else: trim(value))
+          )
+
+        %{name: %{uri: @xml, local: "lang"}}, acc when name.local == "schema" ->
+          acc
+
+        %{name: %{uri: @xsd}}, _ ->
+          fail(node, :invalid_schema, "unexpected qualified schema attribute")
+
+        _, acc ->
+          acc
+      end)
+
+    Map.put(node, :attrs, values)
+  end
+
+  def scope(parent, ns) do
+    scope = Map.merge(parent, ns)
+    if scope[nil] == "", do: Map.delete(scope, nil), else: scope
+  end
+
+  def children(node) do
+    items =
+      node.raw.children
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%Element{} = child, i} -> [read(child, node.scope, node.path ++ [:children, i])]
+        {%CDATA{value: value}, _} -> whitespace!(node, value)
+        {text, _} when is_binary(text) -> whitespace!(node, text)
+        _ -> []
+      end)
+
+    case items do
+      [%{tag: "annotation"} = ann | rest] when node.tag != "schema" ->
+        annotation(ann)
+        rest
+
+      items ->
+        items
+    end
+  end
+
+  def annotation(node) do
+    allow(node, [])
+
+    Enum.each(node.raw.children, fn
+      %Element{name: %Name{uri: @xsd, local: tag}} when tag in ["appinfo", "documentation"] -> :ok
+      %Element{} -> fail(node, :invalid_schema, "unexpected component in annotation")
+      %CDATA{value: text} -> whitespace!(node, text)
+      text when is_binary(text) -> whitespace!(node, text)
+      _ -> :ok
+    end)
+  end
+
+  defp whitespace!(node, text) do
+    if trim(text) != "",
+      do: fail(node, :invalid_schema, "unexpected character data in #{node.tag}")
+
+    []
+  end
+
+  def trim(text) do
+    rest = leading(text)
+    binary_part(rest, 0, trailing(rest, byte_size(rest)))
+  end
+
+  defp leading(<<c, rest::binary>>) when c in [9, 10, 13, 32], do: leading(rest)
+  defp leading(text), do: text
+  defp trailing(_, 0), do: 0
+
+  defp trailing(text, n) do
+    if :binary.at(text, n - 1) in [9, 10, 13, 32], do: trailing(text, n - 1), else: n
+  end
+
+  def empty(node) do
+    case children(node) do
+      [] -> :ok
+      [child | _] -> unsupported(child)
+    end
+  end
+
+  def allow(node, keys) do
+    Enum.each(node.attrs, fn
+      {"id", value} ->
+        ncname(node, value)
+
+      {key, _} ->
+        unless key in keys do
+          fail(node, :unsupported_attribute, "unsupported attribute #{key} on #{node.tag}", %{
+            attribute: key
+          })
+        end
+    end)
+  end
+
+  def get!(node, name) do
+    Map.get_lazy(node.attrs, name, fn ->
+      fail(node, :missing_attribute, "missing #{name} on #{node.tag}", %{attribute: name})
+    end)
+  end
+
+  def name(node), do: ncname(node, get!(node, "name"))
+
+  defp ncname(node, value) do
+    unless Names.valid_ncname?(value), do: fail(node, :invalid_name, "expected an XML NCName")
+    value
+  end
+
+  def option(node, key, allowed, fallback) do
+    value = Map.get(node.attrs, key, fallback)
+    if value not in allowed, do: fail(node, :invalid_schema, "invalid #{key} on #{node.tag}")
+    value
+  end
+
+  def boolean(node, key, fallback \\ false) do
+    case node.attrs[key] do
+      nil -> fallback
+      v when v in ["true", "1"] -> true
+      v when v in ["false", "0"] -> false
+      _ -> fail(node, :invalid_schema, "invalid boolean for #{key}")
+    end
+  end
+
+  def qname(node, text) do
+    case expand(text, node.scope) do
+      {:ok, key} -> key
+      :error -> fail(node, :invalid_qname, "invalid or unbound QName #{inspect(text)}")
+    end
+  end
+
+  def expand(text, scope) do
+    case :binary.split(text, ":") do
+      [local] ->
+        if Names.valid_ncname?(local), do: {:ok, {scope[nil], local}}, else: :error
+
+      [prefix, local] ->
+        if Names.valid_ncname?(prefix) and Names.valid_ncname?(local) and
+             Map.has_key?(scope, prefix), do: {:ok, {scope[prefix], local}}, else: :error
+    end
+  end
+
+  def unsupported(node),
+    do: fail(node, :unsupported_component, "unsupported or misplaced XSD component #{node.tag}")
+
+  def fail(node, code, message, details \\ %{}) do
+    throw(
+      {:xsd_failure,
+       Error.new(:schema, code, message,
+         format: :xml,
+         backend: XMLSchema,
+         schema_path: node.path,
+         details: details
+       )}
+    )
+  end
+end

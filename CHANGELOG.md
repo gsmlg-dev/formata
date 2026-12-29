@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native validation of a self-contained XML Schema 1.0 subset through
+  `Formata.Schema.xml_schema/2`, `Formata.Schema.check/3`, and
+  `Formata.validate/3`. Schemas and instances can be UTF-8 XML, decoded
+  documents, or standalone elements.
+- Namespace-aware declarations, simple type restrictions, lists, unions,
+  and complex content models with occurrence bounds. Compilation and
+  validation have separate work limits and perform no external I/O.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
