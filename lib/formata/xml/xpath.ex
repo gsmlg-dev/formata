@@ -95,23 +95,39 @@ defmodule Formata.XML.XPath do
   """
   @spec evaluate(Document.t() | Element.t(), binary() | t(), keyword()) ::
           {:ok, result()} | {:error, Formata.XML.errors()}
-  def evaluate(source, expression, opts \\ [])
+  def evaluate(source, expression, opts \\ []), do: execute(source, expression, opts, :value)
 
-  def evaluate(source, expression, opts) when is_binary(expression) and is_list(opts) do
+  @doc false
+  @spec element_path(Document.t() | Element.t(), binary() | t(), keyword()) ::
+          {:ok, [Element.t(), ...]} | {:error, Formata.XML.errors()}
+  def element_path(source, expression, opts), do: execute(source, expression, opts, :element_path)
+
+  defp execute(source, expression, opts, result) when is_binary(expression) and is_list(opts) do
     if Keyword.keyword?(opts) do
       {compiler, runtime} = Keyword.split(opts, @compile_keys)
-      with {:ok, query} <- compile(expression, compiler), do: evaluate(source, query, runtime)
+
+      with {:ok, query} <- compile(expression, compiler),
+           do: execute(source, query, runtime, result)
     else
       invalid_options()
     end
   end
 
-  def evaluate(source, %__MODULE__{expression: ast}, opts) when is_list(opts) do
+  defp execute(source, %__MODULE__{expression: ast}, opts, result) when is_list(opts) do
     defaults = %{max_operations: 2_000_000, max_nodes: 250_000, max_string_bytes: 16_777_216}
 
     with :ok <- check(opts, Enum.map(Map.keys(defaults), &positive/1)) do
-      Evaluator.evaluate(source, ast, Map.merge(defaults, Map.new(opts)))
+      Evaluator.evaluate(source, ast, Map.merge(defaults, Map.new(opts)), result)
     end
+  end
+
+  defp execute(_, _, opts, :element_path) when not is_list(opts), do: invalid_options()
+
+  defp execute(_, _, _, :element_path) do
+    Error.error(:transform, :invalid_selection, "expected an XPath string or compiled query",
+      backend: __MODULE__,
+      format: :xml
+    )
   end
 
   defp check(opts, specs) do

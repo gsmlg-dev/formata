@@ -475,6 +475,29 @@ comparisons and the core functions except `id()`. The namespace axis, variables
 and extension functions are unsupported. See `Formata.XML.XPath` for limits
 and evaluation semantics.
 
+### Canonical XML
+
+`Formata.XML.canonicalize/2` accepts UTF-8 XML, a decoded document or a
+standalone element. The default is inclusive Canonical XML 1.0 without
+comments. Use `canonicalize_to_iodata/2` to avoid flattening the bytes.
+
+```elixir
+iex> xml = ~s(<r xmlns:p="urn:items" xml:lang="zh"><p:item b="2" a="1"/></r>)
+iex> Formata.XML.canonicalize(xml, select: "/*/*")
+{:ok, ~s(<p:item xmlns:p="urn:items" a="1" b="2" xml:lang="zh"></p:item>)}
+iex> Formata.XML.canonicalize(xml, select: "/*/*", mode: :exclusive)
+{:ok, ~s(<p:item xmlns:p="urn:items" a="1" b="2"></p:item>)}
+```
+
+Use `:select` on the original document to keep ancestor context. An XPath
+string or compiled query must select exactly one element. Pass query options
+through `:xpath_options`. Use `with_comments: true` to keep comments. In
+exclusive mode, `inclusive_prefixes: ["#default", "p"]` can retain bindings
+referenced only in text or attribute values.
+
+See `Formata.XML.C14N` for limits and supported inputs. Ordinary
+`Formata.XML.encode/2` retains the original attribute order and CDATA nodes.
+
 ## Codecs and value domains
 
 The four value codecs below use ordinary Elixir terms. Document keys stay strings and

@@ -3,15 +3,53 @@ defmodule Formata.XML.Encoder do
 
   alias Formata.Error
   alias Formata.XML.{Attribute, CDATA, Comment, Declaration, Document, Element, Name}
-  alias Formata.XML.{Namespaces, ProcessingInstruction, Syntax}
+  alias Formata.XML.{C14N, Namespaces, ProcessingInstruction, Syntax}
 
   @spec encode_to_iodata(term, map) :: {:ok, iodata} | {:error, [Error.t(), ...]}
   def encode_to_iodata(input, limits) do
-    state = %{limits: limits, bytes: 0, nodes: 0, output: []}
-    result = document(input, state)
+    write(input, [], limits, nil)
+  end
+
+  @spec canonicalize(term, [Element.t()], map, map) :: {:ok, iodata} | {:error, [Error.t(), ...]}
+  def canonicalize(input, ancestors, limits, config) do
+    case write(input, ancestors, limits, config) do
+      {:error, [error]} -> {:error, [%{error | backend: C14N}]}
+      ok -> ok
+    end
+  end
+
+  defp write(input, ancestors, limits, config) do
+    state = %{limits: limits, bytes: 0, nodes: 0, output: [], canonical: config}
+    {scope, inherited} = context(ancestors, state)
+    result = document(input, state, {scope, Namespaces.initial(), inherited})
     {:ok, Enum.reverse(result.output)}
   catch
     {__MODULE__, error} -> {:error, [error]}
+  end
+
+  # Only a selected subtree has ancestors outside the output. Validate their
+  # bindings before using them, keeping the nearest xml:* attribute by name.
+  defp context([], _), do: {Namespaces.initial(), %{}}
+
+  defp context(ancestors, state) do
+    Enum.reduce(ancestors, {Namespaces.initial(), %{}}, fn node, {scope, inherited} ->
+      {_, next, _} = resolve(node, scope, state, [:ancestors], false)
+
+      attrs =
+        if state.canonical.mode == :inclusive do
+          Enum.reduce(node.attributes, inherited, fn
+            %Attribute{name: %Name{prefix: "xml", local: key}} = attr, acc ->
+              Map.put(acc, key, attr)
+
+            _, acc ->
+              acc
+          end)
+        else
+          inherited
+        end
+
+      {next, attrs}
+    end)
   end
 
   defp document(
@@ -21,17 +59,18 @@ defmodule Formata.XML.Encoder do
            root: %Element{} = root,
            epilog: after_root
          },
-         state
+         state,
+         context
        ) do
     state
     |> declaration(decl)
     |> sequence(before, nil, 0, [:prolog])
-    |> element(root, Namespaces.initial(), 0, [])
+    |> element(root, context, 0, [])
     |> sequence(after_root, nil, 0, [:epilog])
   end
 
-  defp document(%Element{} = root, state), do: element(state, root, Namespaces.initial(), 0, [])
-  defp document(_, _), do: fail([], :invalid_root, "expected an XML document or root element")
+  defp document(%Element{} = root, state, context), do: element(state, root, context, 0, [])
+  defp document(_, _, _), do: fail([], :invalid_root, "expected an XML document or root element")
 
   defp declaration(state, nil), do: state
 
@@ -46,67 +85,145 @@ defmodule Formata.XML.Encoder do
         false -> ~s( standalone="no")
       end
 
-    put(state, [~s(<?xml version="1.0"), enc, flag, "?>"], [:declaration])
+    if state.canonical,
+      do: state,
+      else: put(state, [~s(<?xml version="1.0"), enc, flag, "?>"], [:declaration])
   end
 
   defp declaration(_, _), do: invalid([:declaration], "invalid XML 1.0 UTF-8 declaration")
 
-  defp element(
-         state,
-         %Element{name: name, attributes: attrs, namespaces: ns, children: children},
-         scope,
-         depth,
-         path
-       )
-       when is_map(ns) and not is_struct(ns) and is_list(attrs) and is_list(children) do
+  defp element(state, node, {scope, rendered, inherited}, depth, path) do
     limit(state, :max_depth, depth, path)
-    limit(state, :max_attributes, map_size(ns), path)
     state = count_node(state, path)
-    tag = qname(name, state, [:name | path])
+    {tag, next, pairs} = resolve(node, scope, state, path, true)
     state = put(state, ["<", tag], path)
 
-    {declarations, state} =
-      Enum.map_reduce(Enum.sort(ns), state, fn {prefix, uri}, acc ->
-        key = namespace_key(prefix, acc, [:namespaces | path])
-        {{key, uri}, attribute(acc, key, uri, [:namespaces | path])}
-      end)
+    {bindings, visible, attrs} =
+      if state.canonical do
+        {changes, visible} = C14N.declarations(state.canonical, node, next, rendered, depth)
 
-    {pairs, state} = attributes(attrs, 0, map_size(ns), [], state, path)
+        limit(
+          state,
+          :max_attributes,
+          length(changes) + max(length(pairs), map_size(inherited)),
+          path
+        )
 
-    # Resolve against this element's declarations just as the reader does. Reject
-    # ASTs that would silently change expanded names when read back.
-    child_scope =
-      case Namespaces.resolve(tag, declarations ++ pairs, scope) do
-        {:ok, ^name, ^attrs, ^ns, next} -> next
-        {:ok, _, _, _, _} -> invalid(path, "XML names disagree with their namespace bindings")
-        {:error, code, message} -> fail(path, code, message)
+        sorted = canonical_attributes(node.attributes, pairs, inherited)
+        limit(state, :max_attributes, length(changes) + length(sorted), path)
+        {changes, visible, sorted}
+      else
+        {Enum.sort(node.namespaces), rendered, pairs}
       end
 
-    case children do
-      [] ->
-        put(state, "/>", path)
+    state =
+      Enum.reduce(bindings, state, fn {prefix, uri}, acc ->
+        key = if prefix, do: "xmlns:" <> prefix, else: "xmlns"
+        attribute(acc, key, uri, [:namespaces | path])
+      end)
 
-      _ ->
-        state
-        |> put(">", path)
-        |> sequence(children, child_scope, depth + 1, [:children | path])
-        |> put(["</", tag, ">"], path)
+    state =
+      Enum.reduce(attrs, state, fn {key, value, index}, acc ->
+        attribute(acc, key, value, [index, :attributes | path])
+      end)
+
+    if node.children == [] and is_nil(state.canonical) do
+      put(state, "/>", path)
+    else
+      state
+      |> put(">", path)
+      |> sequence(node.children, {next, visible, %{}}, depth + 1, [:children | path])
+      |> put(["</", tag, ">"], path)
     end
   end
 
-  defp element(_, _, _, _, path), do: invalid(path, "invalid XML element")
+  defp canonical_attributes(attrs, pairs, inherited) do
+    explicit = Enum.zip(attrs, pairs)
 
-  defp attributes([], _, _, pairs, state, _), do: {Enum.reverse(pairs), state}
+    remaining =
+      Enum.reduce(attrs, inherited, fn
+        %Attribute{name: %Name{prefix: "xml", local: key}}, acc -> Map.delete(acc, key)
+        _, acc -> acc
+      end)
 
-  defp attributes([%Attribute{name: name, value: value} | tail], index, base, pairs, state, path) do
-    attr_path = [index, :attributes | path]
-    limit(state, :max_attributes, base + index + 1, attr_path)
-    key = qname(name, state, attr_path)
-    state = attribute(state, key, value, attr_path)
-    attributes(tail, index + 1, base, [{key, value} | pairs], state, path)
+    inherited_pairs =
+      for {key, attr} <- remaining, do: {attr, {"xml:" <> key, attr.value, :inherited}}
+
+    (explicit ++ inherited_pairs)
+    |> Enum.sort_by(fn {attr, _} -> {attr.name.uri || "", attr.name.local} end)
+    |> Enum.map(&elem(&1, 1))
   end
 
-  defp attributes(_, index, _, _, _, path),
+  # Resolve in source order before any filtering or sorting. This enforces
+  # the same expanded-name and duplicate checks in both output modes.
+  defp resolve(
+         %Element{name: name, attributes: attrs, namespaces: ns, children: children},
+         scope,
+         state,
+         path,
+         emitting?
+       )
+       when is_map(ns) and not is_struct(ns) and is_list(attrs) and is_list(children) do
+    limit(state, :max_attributes, map_size(ns), path)
+    tag = qname(name, if(emitting?, do: state), [:name | path])
+    ns_path = [:namespaces | path]
+
+    declarations =
+      Enum.map(ns, fn {prefix, uri} ->
+        # Exclusive output can omit declarations, even on the selected root.
+        check = if is_nil(state.canonical), do: state
+        key = namespace_key(prefix, check, ns_path)
+        check_text(uri, check, ns_path)
+
+        if state.canonical && not Namespaces.absolute_or_empty?(uri),
+          do: fail(ns_path, :invalid_namespace, "canonical XML requires absolute namespace URIs")
+
+        {key, uri}
+      end)
+
+    pairs = attributes(attrs, 0, map_size(ns), [], state, path, emitting?)
+    raw = Enum.map(pairs, fn {key, value, _} -> {key, value} end)
+
+    case Namespaces.resolve(tag, declarations ++ raw, scope) do
+      {:ok, ^name, ^attrs, ^ns, next} -> {tag, next, pairs}
+      {:ok, _, _, _, _} -> invalid(path, "XML names disagree with their namespace bindings")
+      {:error, code, message} -> fail(path, code, message)
+    end
+  end
+
+  defp resolve(_, _, _, path, _), do: invalid(path, "invalid XML element")
+
+  defp attributes([], _, _, pairs, _, _, _), do: Enum.reverse(pairs)
+
+  defp attributes(
+         [%Attribute{name: name, value: value} | tail],
+         index,
+         base,
+         pairs,
+         state,
+         path,
+         emitting?
+       )
+       when is_binary(value) do
+    attr_path = [index, :attributes | path]
+    limit(state, :max_attributes, base + index + 1, attr_path)
+    key = qname(name, if(emitting?, do: state), attr_path)
+    # Bound temporary qualified names before sorting. This is a local lower
+    # bound only, and the writer charges the exact escaped bytes afterwards.
+    state =
+      if emitting? do
+        size = state.bytes + byte_size(key) + byte_size(value) + 4
+        limit(state, :max_bytes, size, attr_path)
+        %{state | bytes: size}
+      else
+        check_text(value, nil, attr_path)
+        state
+      end
+
+    attributes(tail, index + 1, base, [{key, value, index} | pairs], state, path, emitting?)
+  end
+
+  defp attributes(_, index, _, _, _, path, _),
     do: invalid([index, :attributes | path], "invalid XML attribute")
 
   defp qname(%Name{local: local, prefix: nil}, state, path), do: ncname(local, state, path)
@@ -121,7 +238,7 @@ defmodule Formata.XML.Encoder do
   defp namespace_key(prefix, state, path), do: "xmlns:" <> ncname(prefix, state, path)
 
   defp ncname(name, state, path) when is_binary(name) do
-    limit(state, :max_bytes, state.bytes + byte_size(name), path)
+    if state, do: limit(state, :max_bytes, state.bytes + byte_size(name), path)
     if not Syntax.valid_ncname?(name), do: invalid(path, "invalid XML local name or prefix")
     name
   end
@@ -156,9 +273,10 @@ defmodule Formata.XML.Encoder do
 
   defp child(state, %Comment{value: value}, _, _, path) do
     state = count_node(state, path)
-    raw(value, ["--", "\r"], state, path)
+    omit = match?(%{with_comments: false}, state.canonical)
+    raw(value, ["--", "\r"], if(not omit, do: state), path)
     if String.ends_with?(value, "-"), do: invalid(path, "XML comments cannot end with a hyphen")
-    put(state, ["<!--", value, "-->"], path)
+    if omit, do: state, else: misc(state, ["<!--", value, "-->"], path)
   end
 
   defp child(state, %ProcessingInstruction{target: target, data: data}, _, _, path) do
@@ -174,7 +292,7 @@ defmodule Formata.XML.Encoder do
       invalid(path, "leading whitespace in processing instruction data would be lost")
     end
 
-    put(state, ["<?", target, if(data == "", do: "", else: " "), data, "?>"], path)
+    misc(state, ["<?", target, if(data == "", do: "", else: " "), data, "?>"], path)
   end
 
   defp child(_, _, nil, _, path),
@@ -186,7 +304,10 @@ defmodule Formata.XML.Encoder do
   defp child(state, %CDATA{value: value}, _, _, path) do
     state = count_node(state, path)
     raw(value, ["]]>", "\r"], state, path)
-    put(state, ["<![CDATA[", value, "]]>"], path)
+
+    if state.canonical,
+      do: escape_value(state, value, :text, path),
+      else: put(state, ["<![CDATA[", value, "]]>"], path)
   end
 
   defp child(state, value, _, _, path) when is_binary(value) do
@@ -194,6 +315,11 @@ defmodule Formata.XML.Encoder do
   end
 
   defp child(_, _, _, _, path), do: invalid(path, "invalid XML child node")
+
+  defp misc(%{canonical: nil} = state, data, path), do: put(state, data, path)
+  defp misc(state, data, [_, :prolog] = path), do: put(state, [data, "\n"], path)
+  defp misc(state, data, [_, :epilog] = path), do: put(state, ["\n", data], path)
+  defp misc(state, data, path), do: put(state, data, path)
 
   # Literal CR is normalized to LF before parsing. Raw sections cannot use a
   # character reference to preserve it without changing the node's contents.
@@ -203,7 +329,7 @@ defmodule Formata.XML.Encoder do
   end
 
   defp check_text(value, state, path) when is_binary(value) do
-    limit(state, :max_bytes, state.bytes + byte_size(value), path)
+    if state, do: limit(state, :max_bytes, state.bytes + byte_size(value), path)
     if not Syntax.valid_chars?(value), do: invalid(path, "invalid XML 1.0 character or UTF-8")
   end
 
@@ -212,8 +338,16 @@ defmodule Formata.XML.Encoder do
   defp escaped(state, value, mode, path) do
     check_text(value, state, path)
 
+    escape_value(state, value, mode, path)
+  end
+
+  defp escape_value(state, value, mode, path) do
     pattern =
-      if mode == :text, do: ["&", "<", ">", "\r"], else: ["&", "<", ">", "\r", "\n", "\t", "\""]
+      cond do
+        mode == :text -> ["&", "<", ">", "\r"]
+        state.canonical -> ["&", "<", "\r", "\n", "\t", "\""]
+        true -> ["&", "<", ">", "\r", "\n", "\t", "\""]
+      end
 
     case :binary.match(value, pattern) do
       :nomatch -> put(state, value, path)

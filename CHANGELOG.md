@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native inclusive and exclusive Canonical XML 1.0 for UTF-8 XML documents
+  and standalone elements, with optional comments, inclusive prefix lists,
+  and binary or iodata output.
+- XPath selection of a single subtree with its original namespace context
+  and mode-specific handling of inherited `xml:*` attributes.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

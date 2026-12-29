@@ -11,6 +11,15 @@ defmodule Formata.XML.Namespaces do
   @spec initial() :: scope
   def initial, do: %{"xml" => @xml}
 
+  # XML 1.0 can be read with relative bindings. Canonical XML requires
+  # absolute namespace names, except for a reset of the default namespace.
+  def absolute_or_empty?(""), do: true
+
+  def absolute_or_empty?(uri) when is_binary(uri),
+    do: Regex.match?(~r/\A[A-Za-z][A-Za-z0-9+.-]*:/, uri)
+
+  def absolute_or_empty?(_), do: false
+
   # A declaration applies to the entire start tag, even when it comes after
   # the name that uses it. Keep local declarations separate from the scope
   # passed down to children so sibling bindings are independent.

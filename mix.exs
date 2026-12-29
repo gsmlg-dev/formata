@@ -75,6 +75,7 @@ defmodule Formata.MixProject do
           Formata.XML.Stream,
           Formata.XML.Query,
           Formata.XML.XPath,
+          Formata.XML.C14N,
           Formata.XML.Mapping,
           Formata.XML.Document,
           Formata.XML.Element,

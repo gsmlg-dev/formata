@@ -7,14 +7,30 @@ defmodule Formata.XML.XPath.Evaluator do
 
   # Internally every node-set is a sorted list of unique occurrence IDs.
   # Scalars are never lists. Materialize the original ASTs only at the edge.
-  def evaluate(source, ast, limits) do
+  def evaluate(source, ast, limits, result \\ :value) do
     {index, id, budget} = Index.build(source, Budget.new(limits))
     context = %{index: index, id: id, position: 1, size: 1}
-    {value, _} = eval(ast, context, budget)
-    if is_list(value), do: {:ok, Enum.map(value, &Index.node_at(index, &1))}, else: {:ok, value}
+    {value, budget} = eval(ast, context, budget)
+    materialize(result, value, index, budget)
   catch
     {:xpath_error, code, message, details} ->
       Error.error(:transform, code, message, backend: __MODULE__, format: :xml, details: details)
+  end
+
+  defp materialize(:value, value, index, _) do
+    if is_list(value), do: {:ok, Enum.map(value, &Index.node_at(index, &1))}, else: {:ok, value}
+  end
+
+  # Use the selected occurrence's parent links. Equal element structs may
+  # inherit different namespace bindings and xml:* attributes.
+  defp materialize(:element_path, value, index, budget) do
+    with [id] <- value,
+         %Element{} <- Index.node_at(index, id) do
+      {ids, _} = Index.select(index, id, :ancestor_or_self, :any, budget)
+      {:ok, Enum.reduce(ids, [], &[Index.node_at(index, &1) | &2])}
+    else
+      _ -> throw({:xpath_error, :invalid_selection, "XPath must select exactly one element", %{}})
+    end
   end
 
   defp eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))

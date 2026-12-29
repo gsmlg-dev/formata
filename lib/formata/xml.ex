@@ -17,6 +17,7 @@ defmodule Formata.XML do
   or schema. A binary selector matches only a name without a namespace.
   A tuple `{uri, local}` matches a name in that namespace, regardless of prefix.
   For paths, predicates, and scalar expressions see `Formata.XML.XPath`.
+  For canonical document and subtree output see `Formata.XML.C14N`.
 
   ## Options
 
@@ -52,6 +53,14 @@ defmodule Formata.XML do
   def encode_to_iodata(value, opts \\ []) when is_list(opts) do
     with {:ok, limits} <- Limits.parse(opts), do: Encoder.encode_to_iodata(value, limits)
   end
+
+  @doc "Produces canonical XML 1.0 bytes. See `Formata.XML.C14N` for modes and subtree selection."
+  @spec canonicalize(term, keyword) :: {:ok, binary} | {:error, errors}
+  defdelegate canonicalize(source, opts \\ []), to: Formata.XML.C14N
+
+  @doc "Produces canonical XML 1.0 as iodata. See `Formata.XML.C14N`."
+  @spec canonicalize_to_iodata(term, keyword) :: {:ok, iodata} | {:error, errors}
+  defdelegate canonicalize_to_iodata(source, opts \\ []), to: Formata.XML.C14N
 
   @doc "Projects a document into the reversible JSON representation in Formata.XML.Mapping."
   @spec to_map(term, keyword) :: {:ok, map} | {:error, errors}

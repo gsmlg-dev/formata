@@ -15,6 +15,7 @@ umbrella, schema AST, schema inference, or schema conversion.
 | `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
 | `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
 | `Formata.XML.XPath` | XPath expression compilation and evaluation on XML trees |
+| `Formata.XML.C14N` | Canonical UTF-8 serialization of whole documents and selected subtrees |
 | `Formata.Codec.JSON.Stream` | Incremental single-document JSON parser (events) |
 | `Formata.Codec.JSON5` parser (internal `JSON5.Parser`) | JSON5 1.0.0 parser |
 | `Formata.Codec.TOML.Encoder` | Focused TOML 1.0.0 encoder |
@@ -249,6 +250,34 @@ Run `mix test test/formata/xml/xpath_test.exs test/formata/xml/xpath` to
 check both compilation and evaluation. The optional independent comparison
 uses Python with `lxml` installed. Set `FORMATA_XPATH_REFERENCE_PYTHON` to
 that interpreter to include it. The library has no Python runtime dependency.
+
+### Canonical XML
+
+`Formata.XML.C14N` supports the full document and single-element subtree
+cases of [Canonical XML 1.0](https://www.w3.org/TR/2001/REC-xml-c14n-20010315/)
+and [Exclusive XML Canonicalization 1.0](https://www.w3.org/TR/xml-exc-c14n/),
+within Formata's UTF-8, DTD-free XML profile. It does not implement arbitrary
+node-set transforms, Canonical XML 1.1, or XML signatures.
+
+The normal and canonical writers share structural validation, namespace
+resolution, chunked escaping and byte accounting. Canonical mode tracks
+source bindings separately from bindings written to the nearest output
+ancestor. Exclusive rendering can defer declarations and default resets
+until a name needs them. Namespace declarations are sorted by prefix,
+then attributes by namespace URI and local name. Prefixes are preserved.
+Omitted comments still undergo validation and consume a node slot.
+
+XPath selection uses the occurrence index to recover the actual ancestor
+chain, even for structurally identical matches. Inclusive rendering merges
+in-scope bindings and the nearest inherited `xml:*` attributes at the subtree
+root. Exclusive rendering can retain additional bindings through its prefix
+list. A bare element has no ancestor information. Relative namespace URIs
+are rejected throughout the source document, including unselected branches.
+
+Run `mix test test/formata/xml/c14n_test.exs test/formata/xml/c14n_conformance_test.exs`
+for byte-level reference vectors, repeat canonicalization, selection, limits
+and error handling. The reference bytes are checked in, so these tests need
+no external parser.
 
 ### JSON extensions (comments, trailing commas)
 
