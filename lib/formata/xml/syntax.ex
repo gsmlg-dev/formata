@@ -41,6 +41,21 @@ defmodule Formata.XML.Syntax do
 
   def take_name(input), do: {"", input}
 
+  # XPath uses both ":" in a qualified name and "::" after an axis.
+  # Stop at either separator without scanning the rest of the expression.
+  @spec take_ncname(binary) :: {binary, binary}
+  def take_ncname(<<c::utf8, rest::binary>> = input) when c != ?: and is_name_start(c) do
+    tail = ncname_rest(rest)
+    {binary_part(input, 0, byte_size(input) - byte_size(tail)), tail}
+  end
+
+  def take_ncname(input), do: {"", input}
+
+  defp ncname_rest(<<c::utf8, rest::binary>>) when c != ?: and is_name_char(c),
+    do: ncname_rest(rest)
+
+  defp ncname_rest(rest), do: rest
+
   defp name_rest(<<c::utf8, rest::binary>>) when is_name_char(c), do: name_rest(rest)
   defp name_rest(rest), do: rest
 end

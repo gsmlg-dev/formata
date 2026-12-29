@@ -14,6 +14,7 @@ umbrella, schema AST, schema inference, or schema conversion.
 | `Formata.Codec.JSON` / `.JSON5` / `.TOML` / `.YAML` / `.XML` | Format adapters |
 | `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
 | `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
+| `Formata.XML.XPath` | XPath expression compilation and evaluation on XML trees |
 | `Formata.Codec.JSON.Stream` | Incremental single-document JSON parser (events) |
 | `Formata.Codec.JSON5` parser (internal `JSON5.Parser`) | JSON5 1.0.0 parser |
 | `Formata.Codec.TOML.Encoder` | Focused TOML 1.0.0 encoder |
@@ -194,7 +195,7 @@ Unicode code point columns. CRLF counts as one line break.
 
 The tree is the XML data model. Explicit projections maintain child order even
 with repeated names, text, CDATA, and comments. Business schemas operate on
-fields chosen by the caller. The codec does not implement XPath, XSD, DTDs,
+fields chosen by the caller. The codec does not implement XSD, DTDs,
 or lexical preservation of the original byte stream.
 
 #### Reproducing the XML checks
@@ -218,6 +219,36 @@ contains 68 well-formed and 239 malformed inputs. Each is tested whole and
 byte by byte. Accepted documents must also survive encoding and reparsing
 with the same tree. This is a scoped regression check, not a full XML
 conformance claim.
+
+### XPath
+
+`Formata.XML.XPath` implements a subset of [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/).
+The lexer and precedence parser produce an immutable expression. Compilation
+resolves prefix bindings once and checks function arity. Document names and
+expression identifiers stay binaries. Each call builds a private index of
+document-order positions, parent links, previous siblings and subtree bounds.
+This gives equal-looking siblings distinct identities without modifying the
+XML structs. The XPath view merges adjacent text and CDATA and omits empty
+text. Selecting an element returns its original AST with CDATA intact.
+
+Step predicates apply to each context separately in axis order. A reverse
+axis therefore counts from the nearest node. The evaluator orders and
+deduplicates by position after each step. Parenthesized filters operate on
+that combined result. Node-set comparisons have existential semantics.
+Equality uses set membership and relational operators use extrema to avoid
+constructing a Cartesian product. Every nested evaluation consumes the same
+per-call operation budget.
+
+The supported axes exclude `namespace`. The evaluator omits `id()` because
+the XML reader has no DTD type information. Variables and extension functions
+are also unsupported. Compilation reports the original byte offset and
+line and column of a syntax error. Evaluation reports type and resource
+errors through the regular `Formata.Error` contract.
+
+Run `mix test test/formata/xml/xpath_test.exs test/formata/xml/xpath` to
+check both compilation and evaluation. The optional independent comparison
+uses Python with `lxml` installed. Set `FORMATA_XPATH_REFERENCE_PYTHON` to
+that interpreter to include it. The library has no Python runtime dependency.
 
 ### JSON extensions (comments, trailing commas)
 

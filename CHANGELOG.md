@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native XPath 1.0 queries on Formata XML documents and elements, with
+  reusable compiled expressions, namespace bindings, predicates, union,
+  arithmetic, comparisons and scalar functions. The supported subset excludes
+  the namespace axis, `id()`, variables and extension functions.
+- Per-call limits on expression bytes, nesting, indexed nodes, evaluation
+  work and string size. The XML tree and runtime dependencies are unchanged.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

@@ -447,6 +447,34 @@ namespace declarations. The parser accepts the five predefined entities and
 numeric character references. It rejects DOCTYPE and user-defined entities,
 never loads external resources, and performs no DTD or XSD validation.
 
+### XPath queries
+
+`Formata.XML.xpath/3` evaluates an XPath 1.0 expression on a decoded document
+or element. Compile an expression once with `Formata.XML.XPath.compile/2` to
+reuse it across documents. Bind a prefix in the query for namespaces declared
+as the default in the XML.
+
+```elixir
+iex> xml = ~s(<feed xmlns="urn:items"><item n="1">one</item><item n="2">two</item></feed>)
+iex> {:ok, doc} = Formata.XML.decode(xml)
+iex> opts = [namespaces: %{"f" => "urn:items"}]
+iex> {:ok, query} = Formata.XML.XPath.compile("//f:item[@n > 1]/text()", opts)
+iex> Formata.XML.xpath(doc, query)
+{:ok, ["two"]}
+iex> Formata.XML.xpath(doc, "count(//f:item)", opts)
+{:ok, 2.0}
+```
+
+Node-sets return lists in document order. Element and attribute matches are
+structs, and text matches are strings. A scalar expression returns a single
+value. For example, `//item[1]` selects the first matching child of each
+parent, while `(//item)[1]` selects the first match in the whole document.
+
+The supported subset includes paths, node tests, predicates, unions, arithmetic,
+comparisons and the core functions except `id()`. The namespace axis, variables
+and extension functions are unsupported. See `Formata.XML.XPath` for limits
+and evaluation semantics.
+
 ## Codecs and value domains
 
 The four value codecs below use ordinary Elixir terms. Document keys stay strings and

@@ -16,6 +16,7 @@ defmodule Formata.XML do
   content by expanded name, then project values explicitly for another codec
   or schema. A binary selector matches only a name without a namespace.
   A tuple `{uri, local}` matches a name in that namespace, regardless of prefix.
+  For paths, predicates, and scalar expressions see `Formata.XML.XPath`.
 
   ## Options
 
@@ -59,6 +60,11 @@ defmodule Formata.XML do
   @doc "Reconstructs a document from the representation in Formata.XML.Mapping."
   @spec from_map(term, keyword) :: {:ok, Document.t()} | {:error, errors}
   defdelegate from_map(map, opts \\ []), to: Mapping
+
+  @doc "Evaluates a string or compiled XPath query. See `Formata.XML.XPath.evaluate/3`."
+  @spec xpath(Query.source(), binary | Formata.XML.XPath.t(), keyword) ::
+          {:ok, Formata.XML.XPath.result()} | {:error, errors}
+  defdelegate xpath(source, expression, opts \\ []), to: Formata.XML.XPath, as: :evaluate
 
   @doc "Returns direct child elements matching an expanded name."
   @spec children(Query.source(), Query.selector()) :: [Element.t()]
