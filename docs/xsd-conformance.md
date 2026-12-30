@@ -48,7 +48,7 @@ A schema cannot trigger network access.
 | Total | 38,883 | 0 | 3 | 13 | 1 |
 
 The remaining 17 differences are tracked in
-[`xsd-gaps-updated.txt`](../scripts/fixtures/xsd-gaps-updated.txt).
+[`xsd-gaps-updated.txt`](https://github.com/gsmlg-dev/formata/blob/v0.16.0/scripts/fixtures/xsd-gaps-updated.txt).
 
 * `particlesZ001` is a disputed interpretation of a repeating particle
   restriction. Formata rejects the schema, blocking the instance. The

@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.18.0"}
+    {:formata, "~> 0.19.0"}
   ]
 end
 ```
@@ -470,6 +470,9 @@ JSON's encoding exceptions. `Formata.decode/3` and `Formata.encode/3` keep
 their portable domain and options.
 
 ## XML documents and streaming
+
+See [XML APIs and resource limits](docs/xml-stability.md) for entry points,
+upgrade notes, benchmarks and reproducible fuzz tests.
 
 The native Elixir XML codec parses one UTF-8 XML 1.0 document into a
 `Formata.XML.Document`. Each element has a resolved name, ordered attributes,

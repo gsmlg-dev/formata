@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
+### Performance and stability
+
+- Avoid building per-element namespace nodes for XSLT programs that neither copy nodes nor select the namespace axis.
+- Limit XSLT key indexes to 250,000 distinct associations and 16 MiB of distinct string values by default. Configure `max_key_entries` and `max_key_bytes` per transformation.
+- Reject duplicate XML resource options and convert stylesheet resolver exceptions and throws to structured `resolution_failed` errors.
+- Add reproducible latency, reductions and memory benchmarks, deterministic XML-family mutation tests, streaming differential fuzzing and an XML API migration guide.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added

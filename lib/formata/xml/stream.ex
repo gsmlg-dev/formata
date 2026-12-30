@@ -50,7 +50,8 @@ defmodule Formata.XML.Stream do
           | {:comment, Comment.t()}
           | {:processing_instruction, ProcessingInstruction.t()}
 
-  @type query :: Selector.t()
+  @typedoc "Reusable, immutable streaming XPath plan."
+  @opaque query :: Selector.t()
 
   @doc """
   Checks a path for one-pass evaluation. String expressions take the
@@ -101,7 +102,8 @@ defmodule Formata.XML.Stream do
     if Keyword.keyword?(opts) and Keyword.has_key?(opts, :max_token_bytes) do
       {tokens, xml} = Keyword.split(opts, [:max_token_bytes])
 
-      with :ok <-
+      with :ok <- Limits.unique_options(tokens),
+           :ok <-
              Formata.Codec.check_options(
                tokens,
                [{:max_token_bytes, &(is_integer(&1) and &1 > 0), "a positive integer"}],

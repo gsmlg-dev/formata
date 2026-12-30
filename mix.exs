@@ -57,6 +57,7 @@ defmodule Formata.MixProject do
         "docs/xslt.md",
         "docs/xml-streaming.md",
         "docs/xml-inference.md",
+        "docs/xml-stability.md",
         "docs/toml-correctness-review.md",
         "docs/yaml-correctness-review.md",
         "docs/release.md",

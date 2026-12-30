@@ -22,6 +22,7 @@ defmodule Formata.XML.XSLT.Runtime do
         temporary: false
       })
 
+    state = if program.namespace_nodes, do: state, else: Map.put(state, :scope, nil)
     doc = strip(doc, program.whitespace)
     {index, 0, state} = Index.build(doc, state)
 

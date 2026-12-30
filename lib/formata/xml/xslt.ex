@@ -46,6 +46,10 @@ defmodule Formata.XML.XSLT do
     * `:max_template_depth` — nested template invocations (256).
     * `:max_index_nodes` — source XPath nodes including attributes and
       namespaces (250,000).
+    * `:max_key_entries` — distinct key name, value and source node
+      associations across all key indexes (250,000).
+    * `:max_key_bytes` — combined value bytes of distinct name/value pairs
+      across all key indexes (16 MiB).
     * `:max_string_bytes` — XPath and constructed strings (16 MiB).
   """
   alias Formata.Error
@@ -61,6 +65,8 @@ defmodule Formata.XML.XSLT do
     max_operations: 2_000_000,
     max_template_depth: 256,
     max_index_nodes: 250_000,
+    max_key_entries: 250_000,
+    max_key_bytes: 16_777_216,
     max_string_bytes: 16_777_216
   }
 

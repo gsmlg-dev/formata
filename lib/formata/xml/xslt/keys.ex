@@ -1,10 +1,12 @@
 defmodule Formata.XML.XSLT.Keys do
   @moduledoc false
   alias Formata.XML.XPath.{Budget, Evaluator, Index, Values}
-  alias Formata.XML.XSLT.Expression
+  alias Formata.XML.XSLT.{Expression, Result}
 
   def build(declarations, ctx, state) do
-    Enum.reduce(declarations, Map.put(state, :keys, %{}), fn {name, patterns, use_expr}, state ->
+    state = Map.merge(state, %{keys: %{}, key_entries: 0, key_bytes: 0})
+
+    Enum.reduce(declarations, state, fn {name, patterns, use_expr}, state ->
       Enum.reduce(patterns, state, fn {query, _}, state ->
         {ids, state} = Evaluator.eval(query, ctx, state)
 
@@ -12,13 +14,28 @@ defmodule Formata.XML.XSLT.Keys do
           {value, state} = Evaluator.eval(use_expr, %{ctx | id: id}, state)
 
           reduce_strings(value, ctx, state, fn text, state ->
-            key = {name, text}
-            keys = Map.update(state.keys, key, MapSet.new([id]), &MapSet.put(&1, id))
-            Budget.charge(%{state | keys: keys})
+            insert(Budget.charge(state), {name, text}, id)
           end)
         end)
       end)
     end)
+  end
+
+  # A value shared by many nodes occupies one key and several associations.
+  # Overlapping match patterns can encounter the same association twice.
+  defp insert(state, {_, text} = key, id) do
+    existing = Map.get(state.keys, key)
+
+    if existing && MapSet.member?(existing, id) do
+      state
+    else
+      entries = state.key_entries + 1
+      bytes = if existing, do: state.key_bytes, else: state.key_bytes + byte_size(text)
+      Result.limit(state, :max_key_entries, entries)
+      Result.limit(state, :max_key_bytes, bytes)
+      ids = MapSet.put(existing || MapSet.new(), id)
+      %{state | keys: Map.put(state.keys, key, ids), key_entries: entries, key_bytes: bytes}
+    end
   end
 
   def lookup(scope, [key, expr], ctx, state) do

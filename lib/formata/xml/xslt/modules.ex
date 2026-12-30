@@ -73,7 +73,7 @@ defmodule Formata.XML.XSLT.Modules do
         fail(:resolution_failed, "stylesheet requires an explicit resolver", req)
 
     input =
-      case resolver.(req) do
+      case request(resolver, req) do
         {:ok, input} ->
           input
 
@@ -86,6 +86,16 @@ defmodule Formata.XML.XSLT.Modules do
 
     {top, size} = state.read.(input, state.bytes)
     {top, uri, %{state | remaining: state.remaining - 1, bytes: state.bytes - size}}
+  end
+
+  # As in the schema resolver, convert application failures to diagnostics.
+  # Keep exception messages and thrown values out of error details.
+  defp request(resolver, req) do
+    resolver.(req)
+  rescue
+    error -> {:error, error.__struct__}
+  catch
+    :throw, _ -> {:error, :throw}
   end
 
   # Resolve identifiers only. A relative catalog path has no implicit

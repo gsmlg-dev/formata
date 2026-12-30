@@ -15,8 +15,20 @@ defmodule Formata.XML.Limits do
       {:max_attributes, &(is_integer(&1) and &1 >= 0), "a non-negative integer"}
     ]
 
-    with :ok <- Formata.Codec.check_options(opts, specs, backend: Formata.XML, format: :xml) do
+    with :ok <- unique_options(opts),
+         :ok <- Formata.Codec.check_options(opts, specs, backend: Formata.XML, format: :xml) do
       {:ok, Map.merge(@defaults, Map.new(opts))}
+    end
+  end
+
+  def unique_options(opts) do
+    if Keyword.keyword?(opts) and length(opts) == map_size(Map.new(opts)) do
+      :ok
+    else
+      Formata.Error.error(:unsupported, :invalid_option, "expected unique XML keyword options",
+        backend: Formata.XML,
+        format: :xml
+      )
     end
   end
 end

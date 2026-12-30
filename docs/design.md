@@ -379,7 +379,10 @@ priority. For each source document the runtime builds one XPath index and
 evaluates each match pattern once. Each imported module receives a postorder
 rank. A table keyed by mode and node occurrence stores the winning template
 for each rank. `xsl:apply-imports` restricts dispatch to the current module's
-import subtree. The runtime builds key tables from the current input only. Built-in rules handle unmatched nodes.
+import subtree. The runtime builds key tables from the current input only.
+It tracks key associations and distinct value bytes separately. Stylesheets
+that neither copy nodes nor query the namespace axis skip materializing
+namespace nodes in the source index. See the [XML performance guide](xml-stability.md). Built-in rules handle unmatched nodes.
 
 Named calls, template applications and iteration carry an explicit dynamic
 context. Global bindings are shared within one transformation. A template

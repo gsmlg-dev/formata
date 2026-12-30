@@ -42,6 +42,7 @@ defmodule Formata.XML.XSLT.Compiler do
       Map.merge(ctx, %{named: named, globals: globals, attribute_sets: AttributeSets.names(top)})
 
     base = %{
+      namespace_nodes: false,
       templates: %{},
       patterns: [],
       globals: %{},
@@ -66,7 +67,12 @@ defmodule Formata.XML.XSLT.Compiler do
 
     %{
       program
-      | globals: order(program.globals),
+      | namespace_nodes:
+          program.namespace_nodes or
+            needs_namespaces?(program.keys) or
+            Enum.any?(program.globals, fn {_, value} -> needs_namespaces?(value) end) or
+            Enum.any?(program.attribute_sets, fn {_, value} -> needs_namespaces?(value) end),
+        globals: order(program.globals),
         patterns: Enum.sort_by(program.patterns, &elem(&1, 0), :desc)
     }
   end
@@ -195,10 +201,29 @@ defmodule Formata.XML.XSLT.Compiler do
         []
       end
 
-    %{p | templates: templates, patterns: patterns ++ p.patterns}
+    # Inspect the template once, even for a pattern with many union branches.
+    namespace_nodes =
+      p.namespace_nodes or needs_namespaces?(template) or
+        Enum.any?(patterns, fn {_, _, query, _} -> needs_namespaces?(query) end)
+
+    %{
+      p
+      | templates: templates,
+        patterns: patterns ++ p.patterns,
+        namespace_nodes: namespace_nodes
+    }
   end
 
   defp top_level(node, _, _), do: unsupported("unsupported top-level declaration #{node.tag}")
+
+  # Namespace nodes are observable via the namespace axis and copies.
+  # Prefix resolution itself only needs expanded names. Compiled expression
+  # and instruction children live in lists and tuples, never scope maps.
+  defp needs_namespaces?({:namespace, _, _}), do: true
+  defp needs_namespaces?({op, _}) when op in [:copy, :copy_of], do: true
+  defp needs_namespaces?(node) when is_tuple(node), do: needs_namespaces?(Tuple.to_list(node))
+  defp needs_namespaces?(nodes) when is_list(nodes), do: Enum.any?(nodes, &needs_namespaces?/1)
+  defp needs_namespaces?(_), do: false
 
   defp body(nodes, ctx) do
     {instructions, _} =

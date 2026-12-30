@@ -146,7 +146,10 @@ result text node, including adjacent values emitted by distinct instructions.
 Each XPath expression and each interpolated attribute is limited to 16,384
 bytes. XPath nesting is limited to 64.
 Template dispatch and all XPath evaluations share the operation budget.
-See `Formata.XML.XSLT` for runtime options and defaults.
+Key indexes share `:max_key_entries` (250,000 distinct associations)
+and `:max_key_bytes` (16 MiB of distinct value payload per transformation).
+See [XML resource limits](xml-stability.md) for counting rules and
+`Formata.XML.XSLT` for runtime options and defaults.
 
 Compilation and evaluation return `{:error, [error]}` on the first problem.
 Malformed XML retains the XML parser diagnostic. Invalid result trees may
