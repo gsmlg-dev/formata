@@ -51,10 +51,23 @@ defmodule Formata.XML.XPath.Lexer do
 
   defp take(<<c, rest::binary>>, _) when c in ~c"()[]@,./|+-=<>*", do: {<<c>>, rest}
 
-  defp take("$" <> _ = input, _),
-    do: fail(input, :unsupported_variable, "XPath variables are unsupported")
+  # A VariableReference is a single token (§3.7 [36]). Its QName must
+  # immediately follow "$" and may not contain a wildcard.
+  defp take("$" <> input, _) do
+    case name(input) do
+      {{:name, _, :any}, _} ->
+        fail(input, :syntax, "expected a variable QName")
 
-  defp take(input, _) do
+      {{:name, prefix, local}, rest} ->
+        {{:var, prefix, local}, rest}
+    end
+  end
+
+  defp take(input, _), do: name(input)
+
+  defp name(""), do: fail("", :syntax, "expected a variable QName")
+
+  defp name(input) do
     case Syntax.take_ncname(input) do
       {"", _} ->
         validate_character(input)

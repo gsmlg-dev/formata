@@ -16,7 +16,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.10.0"}
+    {:formata, "~> 0.11.0"}
   ]
 end
 ```
@@ -514,10 +514,19 @@ structs, and text matches are strings. A scalar expression returns a single
 value. For example, `//item[1]` selects the first matching child of each
 parent, while `(//item)[1]` selects the first match in the whole document.
 
-The supported subset includes paths, node tests, predicates, unions, arithmetic,
-comparisons and the core functions except `id()`. The namespace axis, variables
-and extension functions are unsupported. See `Formata.XML.XPath` for limits
-and evaluation semantics.
+All 13 XPath 1.0 axes and 27 core functions are available. The `namespace`
+axis returns `Formata.XML.XPath.Namespace` structs. `id()` recognizes `xml:id`
+and any additional names supplied in `:id_attributes`. Bind runtime values
+with `:variables` to reuse compiled queries without interpolating strings.
+
+```elixir
+iex> {:ok, doc} = Formata.XML.decode("<r><n xml:id='x'>42</n></r>")
+iex> Formata.XML.xpath(doc, "number(id($key))", variables: %{"key" => "x"})
+{:ok, 42.0}
+```
+
+See `Formata.XML.XPath` for node-set variables, resource limits and the
+DTD-free ID model. Extension functions are unsupported.
 
 ### Canonical XML
 

@@ -45,6 +45,71 @@ defmodule Formata.XML.XPath.ParserTest do
     end
   end
 
+  test "namespace is an axis only when followed by :: and has normal name tests" do
+    assert {:ok,
+            {:path, :context,
+             [{:child, {:name, nil, "namespace"}, []}, {:namespace, :any, [1.0]}]}} =
+             parse("namespace/namespace :: *[1]")
+
+    assert {:ok, {:path, :context, [{:namespace, {:name, nil, "p"}, []}]}} =
+             parse("namespace::p")
+
+    assert {:ok, {:path, :context, [{:namespace, :node, []}]}} = parse("namespace::node()")
+  end
+
+  test "variable references bind expanded names and participate in filters and paths" do
+    assert {:ok, {:var, {nil, "node"}}} = parse("$node", 0)
+    assert {:ok, {:var, {"urn:例", "条目"}}} = parse("$前:条目")
+
+    assert {:ok,
+            {:path, {:filter, {:var, {"urn:p", "items"}}, [{:var, {nil, "position"}}]},
+             [@anywhere, {:attribute, :any, []}]}} = parse("$p:items[$position]//@*")
+
+    assert {:ok, {:binary, "*", {:var, {nil, "div"}}, {:var, {nil, "or"}}}} =
+             parse("$div*$or")
+
+    assert {:ok, {:call, "id", [{:var, {nil, "keys"}}]}} = parse("id($keys)")
+
+    assert {:ok, {:path, {:call, "id", ["a b"]}, [{:child, :text, []}]}} =
+             parse("id('a b')/text()")
+  end
+
+  test "the dollar sign and QName form a single token, including in error locations" do
+    for source <- [
+          "$",
+          "$ x",
+          "$\ta",
+          "$1",
+          "$*",
+          "$p:*",
+          "$p:",
+          "$p::a",
+          "$p :a",
+          "$x()",
+          "$@x",
+          "$a:$b",
+          "$a:b:c",
+          "$$name",
+          "a/$x",
+          "@$x",
+          "$x $y"
+        ] do
+      assert {:error, [%Error{kind: :parse, code: :syntax}]} = parse(source), inspect(source)
+    end
+
+    assert {:error,
+            [
+              %Error{
+                code: :unbound_prefix,
+                details: %{prefix: "missing"},
+                location: %{line: 2, column: 3, offset: 7}
+              }
+            ]} = parse("雪[\n  $missing:x]")
+
+    assert {:error, [%Error{code: :invalid_character, location: %{offset: 1}}]} =
+             parse(<<"$", 255>>)
+  end
+
   test "step predicates and filters keep context, ordering and grouping" do
     assert {:ok,
             {:path, :root,
@@ -110,8 +175,9 @@ defmodule Formata.XML.XPath.ParserTest do
           {"last(1)", :parse, :invalid_arity},
           {"concat('a')", :parse, :invalid_arity},
           {"count()", :parse, :invalid_arity},
-          {"$var", :unsupported, :unsupported_variable},
-          {"namespace::*", :unsupported, :unsupported_axis},
+          {"id()", :parse, :invalid_arity},
+          {"id(1, 2)", :parse, :invalid_arity},
+          {"q:extension()", :parse, :unbound_prefix},
           {"up::x", :unsupported, :unsupported_axis},
           {"unknown()", :unsupported, :unsupported_function},
           {"p:extension()", :unsupported, :unsupported_function}
@@ -167,6 +233,7 @@ defmodule Formata.XML.XPath.ParserTest do
           ":a",
           "p:::",
           "p:x:y",
+          "p:*()",
           "/p: *",
           "*:a",
           "text('x')",

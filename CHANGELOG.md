@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- XPath namespace nodes with per-element identity, scope and prefix shadowing.
+- XPath `id()` lookup for `xml:id` and explicit `:id_attributes`, completing
+  the 13 axes and 27 core functions for Formata's DTD-free XML model.
+- Runtime XPath variables, including expanded names and compiled selectors
+  for node-sets, with a shared per-evaluation resource budget.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

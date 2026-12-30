@@ -105,6 +105,17 @@ defmodule Formata.XML.XPath.ConformanceTest do
     assert values(doc, "/r/g[2]/@k/preceding::*[1]/@id") == ["b"]
   end
 
+  # Some reference engines keep the input order for id() predicates and
+  # expose an empty binding for xmlns="". Check the XPath model directly.
+  test "id() predicates use document order and a default reset removes the binding" do
+    assert {:ok, doc} =
+             XML.decode(~s(<r xmlns="urn:r"><a xml:id="first"/><b xmlns="" xml:id="last"/></r>))
+
+    assert values(doc, "id('last first last')[last()]/@xml:id") == ["last"]
+    assert values(doc, "count(id('first')/namespace::*[name()=''])") == 1.0
+    assert values(doc, "count(id('last')/namespace::*[name()=''])") == 0.0
+  end
+
   @python System.get_env("FORMATA_XPATH_REFERENCE_PYTHON") || System.find_executable("python3")
   unless @python &&
            match?(
@@ -119,7 +130,8 @@ defmodule Formata.XML.XPath.ConformanceTest do
     # Compare scalar results and ordered sequences of attribute values or text.
     axes =
       for start <- ["/r/g[1]", "/r/g[2]/i[1]", "/r/p/em", "/r/p/text()[1]"],
-          axis <- ~w(child self parent ancestor ancestor-or-self descendant descendant-or-self
+          axis <-
+            ~w(attribute child self parent ancestor ancestor-or-self descendant descendant-or-self
                       preceding following preceding-sibling following-sibling),
           selector <- ["1", "last()"] do
         "string(#{start}/#{axis}::node()[#{selector}])"
@@ -152,13 +164,70 @@ defmodule Formata.XML.XPath.ConformanceTest do
       "sum(//i) div count(//i)",
       "1 + 2 * 3 - 4 div 2",
       "round(-1.5)",
+      "ceiling(sum(//i) div count(//i))",
+      "floor(number(//v:i) div -3)",
       "substring('a😀éb', 2, 3)",
+      "string-length(substring-before('a😀:b', ':'))",
+      "substring-after('a😀:b', '😀')",
       "normalize-space(' a  b ')",
       "translate('abc', 'abbc', 'xy')",
       "contains(concat(//g/@k, //v:i), 'a1')",
+      "//i[starts-with(@id, 'b') or number(.) > 4][last()]/@id",
+      "//i[boolean(ancestor::g) = true()][position() != last()]/@id",
       "not(//missing) and boolean(//s)"
     ]
 
+    compare_xpath(@xml, doc, axes ++ expressions)
+
+    # xml:id supplies ID information without a DTD. Include an ordinary
+    # attribute named id, repeated references, prefix shadowing, a default
+    # namespace and a reset of that default in a descendant.
+    catalog = """
+    <catalog xmlns:q="urn:meta">
+      <item xml:id="a">1</item><item xml:id="b">2</item><item id="untyped">3</item>
+      <refs><ref>b a</ref><ref>a</ref></refs>
+      <g xmlns:q="urn:inner"><q:item xml:id="雪">4</q:item></g>
+      <f xmlns="urn:default"><e xmlns=""/></f>
+    </catalog>
+    """
+
+    assert {:ok, catalog_doc} = XML.decode(catalog)
+
+    # The order of namespace nodes is implementation-defined. Compare
+    # identities via counts and inspect individual names and string values.
+    compare_xpath(catalog, catalog_doc, [
+      "id('雪 b b')/@xml:id",
+      "id('b\ta\n雪\rb unknown')/@xml:id",
+      "id('untyped')/@id",
+      "id(//ref)/@xml:id",
+      "id(//ref/text())/@xml:id",
+      "id(//missing)/@xml:id",
+      "id('a b')[last()]/preceding-sibling::item[1]/text()",
+      "id(//ref)[. > 1]/@xml:id",
+      "(id('a') | id('b') | id('a'))/@xml:id",
+      "sum(id(//@xml:id))",
+      "count(/catalog/namespace::node())",
+      "count(//namespace::xml)",
+      "count(//namespace::q | //namespace::q)",
+      "count(//namespace::q/parent::*)",
+      "count(//namespace::q[. = 'urn:inner'])",
+      "count(/catalog/g/namespace::q/ancestor-or-self::node())",
+      "count(/catalog/g/namespace::q/self::*)",
+      "count(/catalog/g/namespace::q/following-sibling::node())",
+      "count(//item/@*/namespace::*)",
+      "count(/catalog/*[last()]/e/namespace::*[name()='' and . != ''])",
+      "string(/catalog/*[last()]/namespace::*[name()=''])",
+      "name(/catalog/namespace::q)",
+      "local-name(/catalog/namespace::q)",
+      "namespace-uri(/catalog/namespace::q)",
+      "string(id('雪')/namespace::q)",
+      "string(id('a')/namespace::q)",
+      "string(/catalog/namespace::xml)",
+      "id('雪')/namespace::q/parent::*/@xml:id"
+    ])
+  end
+
+  defp compare_xpath(xml, doc, expressions) do
     script = ~S"""
     import json, sys
     from lxml import etree
@@ -167,8 +236,7 @@ defmodule Formata.XML.XPath.ConformanceTest do
     print(json.dumps([tree.xpath(expr, namespaces=ns) for expr in expressions], allow_nan=False))
     """
 
-    expressions = axes ++ expressions
-    input = JSON.encode!([@xml, @ns, expressions])
+    input = JSON.encode!([xml, @ns, expressions])
     {output, status} = System.cmd(@python, ["-I", "-c", script, input], stderr_to_stdout: true)
     assert status == 0, output
     expected = JSON.decode!(output)

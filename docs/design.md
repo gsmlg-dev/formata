@@ -299,7 +299,7 @@ conformance claim.
 
 ### XPath
 
-`Formata.XML.XPath` implements a subset of [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/).
+`Formata.XML.XPath` implements [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/).
 The lexer and precedence parser produce an immutable expression. Compilation
 resolves prefix bindings once and checks function arity. Document names and
 expression identifiers stay binaries. Each call builds a private index of
@@ -316,9 +316,16 @@ Equality uses set membership and relational operators use extrema to avoid
 constructing a Cartesian product. Every nested evaluation consumes the same
 per-call operation budget.
 
-The supported axes exclude `namespace`. The evaluator omits `id()` because
-the XML reader has no DTD type information. Variables and extension functions
-are also unsupported. Compilation reports the original byte offset and
+Namespace nodes appear before attributes in the index. Each element gets
+a distinct occurrence for every in-scope binding. Queries that never use
+the namespace axis omit these entries. The `id()` lookup uses `xml:id`
+plus caller-declared ID attribute names. The parser never loads a DTD.
+Variable references are resolved by expanded name. A compiled query used
+as a binding shares the index and operation budget with the main expression.
+Raw lists of nodes are ambiguous for repeated identical siblings, so callers
+bind node-sets via compiled selectors. Extension functions are unsupported.
+
+Compilation reports the original byte offset and
 line and column of a syntax error. Evaluation reports type and resource
 errors through the regular `Formata.Error` contract.
 

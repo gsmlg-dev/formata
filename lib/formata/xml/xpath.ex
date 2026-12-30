@@ -26,10 +26,35 @@ defmodule Formata.XML.XPath do
   Non-finite numbers use the atoms `:nan`, `:infinity` and `:negative_infinity`.
 
   Supports location paths, general filters, predicates, union, comparisons,
-  arithmetic, boolean operators, all axes except `namespace`, and the XPath
-  1.0 core functions except `id()`. Variables and extension functions are
-  unsupported. The evaluator never runs Elixir source or resolves external
-  resources.
+  arithmetic, boolean operators, all 13 axes and all 27 XPath 1.0 core
+  functions. The evaluator never executes extension functions or resolves
+  external resources.
+
+  The `namespace` axis returns `Formata.XML.XPath.Namespace` structs, ordered
+  by prefix with the default binding first. Each element owns distinct nodes
+  for its in-scope bindings, including the implicit `xml` binding. Their string
+  values are URIs, and their names are prefixes without a namespace URI.
+
+  ## Variables and identifiers
+
+  Pass a `:variables` map at evaluation time. Use a local name or a
+  `{namespace_uri, local_name}` pair as the key. Bind a string, number,
+  boolean, non-finite number atom, or a compiled query. Each compiled
+  binding runs once in the original context without other variables.
+  Use this to bind node-sets while preserving node identity.
+
+      iex> alias Formata.XML
+      iex> {:ok, doc} = XML.decode("<r><i xml:id='a'>one</i><i xml:id='b'>two</i></r>")
+      iex> {:ok, items} = XML.XPath.compile("/r/i")
+      iex> XML.xpath(doc, "$items[$pos]/text()", variables: %{"items" => items, "pos" => 2})
+      {:ok, ["two"]}
+      iex> XML.xpath(doc, "id($key)/text()", variables: %{"key" => "a"})
+      {:ok, ["one"]}
+
+  `id()` recognizes `xml:id`. Formata does not read DTDs or infer ID types
+  from attribute spelling. Pass `id_attributes: ["id", {"urn:app", "key"}]`
+  for additional ID attributes. Invalid identifiers are ignored. For
+  duplicate values the first element in document order wins.
 
   ## Options
 
@@ -38,7 +63,8 @@ defmodule Formata.XML.XPath do
   of nested functions, predicates, parentheses and unary negatives).
 
   Evaluation accepts `:max_nodes` (250,000 indexed nodes including document
-  and attributes), `:max_operations` (2,000,000 units for expression evaluation,
+  and attributes plus namespace nodes when requested),
+  `:max_operations` (2,000,000 units for expression evaluation,
   axis visits, comparisons and string processing), and `:max_string_bytes`
   (16 MiB per XPath string). All limits are per call. The input XML codec
   has its own separate resource limits.
@@ -52,7 +78,7 @@ defmodule Formata.XML.XPath do
   defstruct [:expression]
   @opaque t :: %__MODULE__{expression: term()}
   @type result ::
-          [Document.t() | Element.child() | Attribute.t()]
+          [Document.t() | Element.child() | Attribute.t() | Formata.XML.XPath.Namespace.t()]
           | String.t()
           | boolean()
           | float()
@@ -116,19 +142,81 @@ defmodule Formata.XML.XPath do
   defp execute(source, %__MODULE__{expression: ast}, opts, result) when is_list(opts) do
     defaults = %{max_operations: 2_000_000, max_nodes: 250_000, max_string_bytes: 16_777_216}
 
-    with :ok <- check(opts, Enum.map(Map.keys(defaults), &positive/1)) do
-      Evaluator.evaluate(source, ast, Map.merge(defaults, Map.new(opts)), result)
+    specs = [
+      {:variables, &(is_map(&1) and not is_struct(&1)), "a map of XPath variable bindings"},
+      {:id_attributes, &(is_list(&1) and Enum.all?(&1, fn name -> valid_name?(name) end)),
+       "a list of ID attribute names"}
+      | Enum.map(Map.keys(defaults), &positive/1)
+    ]
+
+    with :ok <- check(opts, specs),
+         {:ok, vars} <- bindings(Keyword.get(opts, :variables, %{})) do
+      identifiers = opts |> Keyword.get(:id_attributes, []) |> MapSet.new(&expanded/1)
+
+      limits =
+        Map.merge(defaults, Map.new(opts))
+        |> Map.put(:variables, vars)
+        |> Map.put(:id_attributes, identifiers)
+
+      Evaluator.evaluate(source, ast, limits, result)
     end
   end
 
-  defp execute(_, _, opts, :element_path) when not is_list(opts), do: invalid_options()
+  defp execute(_, _, opts, _) when not is_list(opts), do: invalid_options()
 
-  defp execute(_, _, _, :element_path) do
+  defp execute(_, _, _, _) do
     Error.error(:transform, :invalid_selection, "expected an XPath string or compiled query",
       backend: __MODULE__,
       format: :xml
     )
   end
+
+  defp bindings(map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {name, value}, {:ok, acc} ->
+      with true <- valid_name?(name),
+           key = expanded(name),
+           false <- Map.has_key?(acc, key),
+           {:ok, v} <- binding_value(value) do
+        {:cont, {:ok, Map.put(acc, key, v)}}
+      else
+        _ ->
+          {:halt,
+           Error.error(
+             :unsupported,
+             :invalid_option,
+             "invalid or duplicate XPath variable binding",
+             backend: __MODULE__,
+             format: :xml,
+             details: %{option: :variables}
+           )}
+      end
+    end)
+  end
+
+  defp binding_value(%__MODULE__{expression: expr}), do: {:ok, {:query, expr}}
+
+  defp binding_value(v) when is_binary(v),
+    do: if(Syntax.valid_chars?(v), do: {:ok, v}, else: :error)
+
+  defp binding_value(v)
+       when is_float(v) or v in [true, false, :nan, :infinity, :negative_infinity], do: {:ok, v}
+
+  defp binding_value(v) when is_integer(v) do
+    {:ok, v * 1.0}
+  rescue
+    ArithmeticError -> {:ok, if(v < 0, do: :negative_infinity, else: :infinity)}
+  end
+
+  defp binding_value(_), do: :error
+
+  defp valid_name?({nil, local}), do: Syntax.valid_ncname?(local)
+
+  defp valid_name?({uri, local}) when is_binary(uri) and uri != "",
+    do: Syntax.valid_chars?(uri) and Syntax.valid_ncname?(local)
+
+  defp valid_name?(local), do: Syntax.valid_ncname?(local)
+  defp expanded(local) when is_binary(local), do: {nil, local}
+  defp expanded(pair), do: pair
 
   defp check(opts, specs) do
     if Keyword.keyword?(opts) and length(opts) == map_size(Map.new(opts)),

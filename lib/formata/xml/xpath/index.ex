@@ -8,18 +8,20 @@ defmodule Formata.XML.XPath.Index do
     Document,
     Element,
     Name,
+    Namespaces,
     ProcessingInstruction,
     Syntax
   }
 
-  alias Formata.XML.XPath.Budget
+  alias Formata.XML.XPath.{Budget, Namespace}
 
-  # One entry per occurrence, numbered in document order. Attributes precede
-  # children. The half-open interval [id, stop) covers the entire subtree.
+  # One entry per occurrence, numbered in document order. When requested,
+  # namespace nodes precede attributes, which precede children.
+  # The half-open interval [id, stop) covers the entire subtree.
   # Storing a previous sibling index avoids rescanning wide sibling lists.
   defmodule Entry do
     @moduledoc false
-    defstruct [:node, :parent, :previous, :first_child, :stop]
+    defstruct [:node, :parent, :previous, :first_attribute, :first_child, :stop]
   end
 
   def build(%Element{} = root, budget) do
@@ -29,6 +31,9 @@ defmodule Formata.XML.XPath.Index do
 
   def build(%Document{root: %Element{} = root, prolog: before, epilog: after_root} = doc, budget)
       when is_list(before) and is_list(after_root) do
+    budget =
+      Map.merge(%{scope: Namespaces.initial(), ids: %{}, id_attributes: MapSet.new()}, budget)
+
     Budget.check(budget, :max_nodes, 1)
     {prolog, prev, next, budget} = sequence(before, :misc, 0, nil, 1, budget, [])
     {tree, stop, budget} = visit(root, 0, prev, next, budget)
@@ -51,13 +56,70 @@ defmodule Formata.XML.XPath.Index do
        when is_list(kids) and is_list(attrs) do
     Budget.check(budget, :max_nodes, id + 1)
     validate_name(name)
-    {attributes, _, first, budget} = sequence(attrs, :attributes, id, nil, id + 1, budget, [])
+    inherited = budget.scope
+    {bindings, start, budget} = namespaces(node, id, budget)
+    {attributes, _, first, budget} = sequence(attrs, :attributes, id, nil, start, budget, [])
     {children, _, stop, budget} = sequence(kids, :children, id, nil, first, budget, [])
-    entry = %Entry{node: node, parent: parent, previous: prev, first_child: first, stop: stop}
-    {[entry, attributes, children], stop, budget}
+
+    entry = %Entry{
+      node: node,
+      parent: parent,
+      previous: prev,
+      first_attribute: start,
+      first_child: first,
+      stop: stop
+    }
+
+    {[entry, bindings, attributes, children], stop, %{budget | scope: inherited}}
   end
 
   defp visit(_, _, _, _, _), do: invalid()
+
+  # Expand declarations only for queries that can visit namespace nodes.
+  # Each element owns its namespace nodes, even for inherited bindings.
+  defp namespaces(_, id, %{scope: nil} = budget), do: {[], id + 1, budget}
+
+  defp namespaces(%Element{namespaces: local}, id, budget)
+       when is_map(local) and not is_struct(local) do
+    Budget.check(budget, :max_nodes, id + map_size(local))
+
+    declarations =
+      Enum.map(local, fn
+        {prefix, uri} when is_binary(uri) ->
+          validate_text(uri)
+
+          cond do
+            is_nil(prefix) -> {"xmlns", uri}
+            Syntax.valid_ncname?(prefix) -> {"xmlns:" <> prefix, uri}
+            true -> invalid()
+          end
+
+        _ ->
+          invalid()
+      end)
+
+    scope =
+      case Namespaces.resolve("r", declarations, budget.scope) do
+        {:ok, _, _, _, scope} -> scope
+        _ -> invalid()
+      end
+
+    start = id + 1 + map_size(scope)
+    Budget.check(budget, :max_nodes, start)
+
+    bindings =
+      scope
+      |> Enum.sort()
+      |> Enum.with_index(id + 1)
+      |> Enum.map(fn {{prefix, uri}, slot} ->
+        node = %Namespace{prefix: prefix || "", uri: uri}
+        %Entry{node: node, parent: id, first_child: slot + 1, stop: slot + 1}
+      end)
+
+    {bindings, start, %{budget | scope: scope}}
+  end
+
+  defp namespaces(_, _, _), do: invalid()
 
   defp sequence([], _, _, prev, id, budget, acc), do: {Enum.reverse(acc), prev, id, budget}
 
@@ -94,10 +156,35 @@ defmodule Formata.XML.XPath.Index do
         invalid()
     end
 
+    budget = register_id(node, parent, budget)
     leaf(node, rest, kind, parent, prev, id, budget, acc)
   end
 
   defp sequence(_, _, _, _, _, _, _), do: invalid()
+
+  @xml_id {"http://www.w3.org/XML/1998/namespace", "id"}
+  defp register_id(%Attribute{name: name, value: value}, parent, budget) do
+    key = {name.uri, name.local}
+
+    if key == @xml_id or MapSet.member?(budget.id_attributes, key) do
+      value = trim_xml_space(value)
+      valid = if key == @xml_id, do: Syntax.valid_ncname?(value), else: Syntax.valid_name?(value)
+      if valid, do: %{budget | ids: Map.put_new(budget.ids, value, parent)}, else: budget
+    else
+      budget
+    end
+  end
+
+  defp register_id(_, _, budget), do: budget
+
+  defp trim_xml_space(<<c, rest::binary>>) when c in [9, 10, 13, 32], do: trim_xml_space(rest)
+  defp trim_xml_space(value), do: trim_tail(value, byte_size(value))
+
+  defp trim_tail(value, n) do
+    if n > 0 and :binary.at(value, n - 1) in [9, 10, 13, 32],
+      do: trim_tail(value, n - 1),
+      else: binary_part(value, 0, n)
+  end
 
   defp leaf(node, rest, kind, parent, prev, id, budget, acc) do
     Budget.check(budget, :max_nodes, id + 1)
@@ -146,6 +233,9 @@ defmodule Formata.XML.XPath.Index do
     entry = elem(index, id)
 
     case entry.node do
+      %Namespace{uri: uri} ->
+        {uri, Budget.string(budget, uri)}
+
       %Attribute{value: value} ->
         {value, Budget.string(budget, value)}
 
@@ -229,8 +319,14 @@ defmodule Formata.XML.XPath.Index do
       :parent ->
         one(node_at(index, entry.parent), entry.parent, test, budget)
 
-      :attribute ->
-        scan(index, id + 1, entry.first_child, :attribute, test, budget, [])
+      :namespace when is_struct(entry.node, Element) ->
+        scan(index, id + 1, entry.first_attribute, :namespace, test, budget, [])
+
+      :attribute when is_struct(entry.node, Element) ->
+        scan(index, entry.first_attribute, entry.first_child, :attribute, test, budget, [])
+
+      axis when axis in [:attribute, :namespace] ->
+        {[], budget}
 
       :child ->
         scan(index, entry.first_child, entry.stop, :child, test, budget, [])
@@ -254,7 +350,9 @@ defmodule Formata.XML.XPath.Index do
       :ancestor_or_self ->
         scan(index, id, nil, :ancestor, test, budget, [])
 
-      _ when is_nil(entry.parent) or is_struct(entry.node, Attribute) ->
+      _
+      when is_nil(entry.parent) or is_struct(entry.node, Attribute) or
+             is_struct(entry.node, Namespace) ->
         {[], budget}
 
       :preceding_sibling ->
@@ -285,9 +383,15 @@ defmodule Formata.XML.XPath.Index do
 
     include =
       case mode do
-        :forward -> not is_struct(entry.node, Attribute)
-        {:preceding, start} -> entry.stop <= start and not is_struct(entry.node, Attribute)
-        _ -> true
+        :forward ->
+          not is_struct(entry.node, Attribute) and not is_struct(entry.node, Namespace)
+
+        {:preceding, start} ->
+          entry.stop <= start and not is_struct(entry.node, Attribute) and
+            not is_struct(entry.node, Namespace)
+
+        _ ->
+          true
       end
 
     acc = if include and matches?(entry.node, test, mode), do: [id | acc], else: acc
@@ -299,7 +403,12 @@ defmodule Formata.XML.XPath.Index do
   defp matches?(%Comment{}, :comment, _), do: true
   defp matches?(%ProcessingInstruction{}, :processing_instruction, _), do: true
   defp matches?(%ProcessingInstruction{target: t}, {:processing_instruction, t}, _), do: true
-  defp matches?(%Element{name: name}, test, mode) when mode != :attribute, do: name?(name, test)
+  defp matches?(%Namespace{}, :any, :namespace), do: true
+  defp matches?(%Namespace{prefix: p}, {:name, nil, p}, :namespace), do: true
+
+  defp matches?(%Element{name: name}, test, mode) when mode not in [:attribute, :namespace],
+    do: name?(name, test)
+
   defp matches?(%Attribute{name: name}, test, :attribute), do: name?(name, test)
   defp matches?(_, _, _), do: false
 

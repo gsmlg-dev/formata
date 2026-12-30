@@ -12,7 +12,7 @@ defmodule Formata.XML.XPath.Values do
       when name in ~w(name local-name namespace-uri string number string-length normalize-space),
       do: 0..1
 
-  def arity(name) when name in ~w(count sum boolean not lang floor ceiling round), do: 1..1
+  def arity(name) when name in ~w(id count sum boolean not lang floor ceiling round), do: 1..1
   def arity(name) when name in ~w(starts-with contains substring-before substring-after), do: 2..2
   def arity("concat"), do: 2..65_536
   def arity("substring"), do: 2..3

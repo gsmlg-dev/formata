@@ -3,14 +3,37 @@ defmodule Formata.XML.XPath.Evaluator do
 
   alias Formata.Error
   alias Formata.XML.{Attribute, Element, Name, ProcessingInstruction}
-  alias Formata.XML.XPath.{Budget, Index, Values}
+  alias Formata.XML.XPath.{Budget, Index, Namespace, Values}
 
   # Internally every node-set is a sorted list of unique occurrence IDs.
   # Scalars are never lists. Materialize the original ASTs only at the edge.
   def evaluate(source, ast, limits, result \\ :value) do
-    {index, id, budget} = Index.build(source, Budget.new(limits))
-    context = %{index: index, id: id, position: 1, size: 1}
-    {value, budget} = eval(ast, context, budget)
+    {bindings, limits} = Map.pop(limits, :variables, %{})
+
+    ns? =
+      namespace_axis?(ast) or
+        Enum.any?(bindings, fn
+          {_, {:query, expr}} -> namespace_axis?(expr)
+          _ -> false
+        end)
+
+    budget = Budget.new(limits)
+    budget = if ns?, do: budget, else: Map.put(budget, :scope, nil)
+    {index, id, budget} = Index.build(source, budget)
+    context = %{index: index, id: id, position: 1, size: 1, variables: %{}}
+
+    {variables, budget} =
+      Enum.reduce(bindings, {%{}, budget}, fn {key, value}, {vars, budget} ->
+        {value, budget} =
+          case value do
+            {:query, expr} -> eval(expr, context, budget)
+            scalar -> eval(scalar, context, budget)
+          end
+
+        {Map.put(vars, key, value), budget}
+      end)
+
+    {value, budget} = eval(ast, %{context | variables: variables}, budget)
     materialize(result, value, index, budget)
   catch
     {:xpath_error, code, message, details} ->
@@ -33,7 +56,23 @@ defmodule Formata.XML.XPath.Evaluator do
     end
   end
 
-  defp eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))
+  defp namespace_axis?({:namespace, _, _}), do: true
+  defp namespace_axis?(term) when is_tuple(term), do: namespace_axis?(Tuple.to_list(term))
+  defp namespace_axis?(terms) when is_list(terms), do: Enum.any?(terms, &namespace_axis?/1)
+  defp namespace_axis?(_), do: false
+
+  # Internal entry for XSLT. Node IDs, the dynamic context, and the
+  # operation budget all belong to the same evaluation.
+  def eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))
+
+  defp run({:var, key}, context, budget) do
+    case Map.fetch(context.variables, key) do
+      {:ok, value} when is_binary(value) -> {value, Budget.string(budget, value)}
+      {:ok, value} when is_list(value) -> {value, Budget.charge(budget, length(value))}
+      {:ok, value} -> {value, budget}
+      :error -> throw({:xpath_error, :unbound_variable, "unbound XPath variable", %{name: key}})
+    end
+  end
 
   defp run({:path, base, steps}, context, budget) do
     {ids, budget} =
@@ -209,6 +248,22 @@ defmodule Formata.XML.XPath.Evaluator do
     end)
   end
 
+  defp call("id", [arg], context, budget) do
+    {value, budget} = eval(arg, context, budget)
+
+    {set, budget} =
+      if is_list(value) do
+        Enum.reduce(value, {MapSet.new(), budget}, fn id, {set, budget} ->
+          {text, budget} = Index.string(context.index, id, budget)
+          collect_ids(text, set, budget)
+        end)
+      else
+        collect_ids(Values.string(value), MapSet.new(), budget)
+      end
+
+    ordered(MapSet.to_list(set), budget)
+  end
+
   defp call("position", [], context, budget), do: {context.position * 1.0, budget}
   defp call("last", [], context, budget), do: {context.size * 1.0, budget}
 
@@ -288,6 +343,35 @@ defmodule Formata.XML.XPath.Evaluator do
     {result, if(is_binary(result), do: Budget.string(budget, result), else: budget)}
   end
 
+  # Scan XML whitespace without building a list of potentially millions of tokens.
+  defp collect_ids("", set, budget), do: {set, budget}
+
+  defp collect_ids(<<c, rest::binary>>, set, budget) when c in [9, 10, 13, 32],
+    do: collect_ids(rest, set, budget)
+
+  defp collect_ids(input, set, budget) do
+    {key, rest} =
+      case :binary.match(input, [" ", "\t", "\n", "\r"]) do
+        {n, 1} ->
+          <<token::binary-size(^n), _, rest::binary>> = input
+          {token, rest}
+
+        :nomatch ->
+          {input, ""}
+      end
+
+    budget = Budget.charge(budget)
+
+    set =
+      case Map.fetch(budget.ids, key) do
+        {:ok, id} -> MapSet.put(set, id)
+        :error -> set
+      end
+
+    collect_ids(rest, set, budget)
+  end
+
+  defp node_name(%Namespace{prefix: p}, kind) when kind != "namespace-uri", do: p
   defp node_name(%Element{name: name}, kind), do: expanded_name(name, kind)
   defp node_name(%Attribute{name: name}, kind), do: expanded_name(name, kind)
   defp node_name(%ProcessingInstruction{target: t}, kind) when kind != "namespace-uri", do: t

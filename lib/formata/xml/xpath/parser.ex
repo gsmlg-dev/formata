@@ -13,6 +13,7 @@ defmodule Formata.XML.XPath.Parser do
     "descendant-or-self" => :descendant_or_self,
     "following" => :following,
     "following-sibling" => :following_sibling,
+    "namespace" => :namespace,
     "parent" => :parent,
     "preceding" => :preceding,
     "preceding-sibling" => :preceding_sibling,
@@ -65,7 +66,7 @@ defmodule Formata.XML.XPath.Parser do
       {line, column} = position(binary_part(source, 0, offset), 1, 1)
 
       kind =
-        if code in [:unsupported_function, :unsupported_axis, :unsupported_variable],
+        if code in [:unsupported_function, :unsupported_axis],
           do: :unsupported,
           else: :parse
 
@@ -124,6 +125,11 @@ defmodule Formata.XML.XPath.Parser do
   defp path([{{:number, digits}, _} | rest], state),
     do: filter(Values.number(digits), rest, state)
 
+  defp path([{{:var, prefix, local}, offset} | rest], state) do
+    name = {namespace(prefix, offset, state), local}
+    filter({:var, name}, rest, state)
+  end
+
   defp path([{{:name, nil, name}, offset}, {"(", _} | rest], state)
        when not is_map_key(@kinds, name) do
     arity = Values.arity(name)
@@ -148,8 +154,11 @@ defmodule Formata.XML.XPath.Parser do
     filter({:call, name, args}, rest, state)
   end
 
-  defp path([{{:name, prefix, _}, offset}, {"(", _} | _], _) when is_binary(prefix),
-    do: fail(offset, :unsupported_function, "extension functions are unsupported")
+  defp path([{{:name, prefix, local}, offset}, {"(", _} | _], state)
+       when is_binary(prefix) and is_binary(local) do
+    namespace(prefix, offset, state)
+    fail(offset, :unsupported_function, "extension functions are unsupported")
+  end
 
   defp path(tokens, state), do: steps(tokens, state, :context, [])
 
@@ -215,19 +224,22 @@ defmodule Formata.XML.XPath.Parser do
   defp node_test([{{:name, nil, kind}, _}, {"(", _} | rest], _) when is_map_key(@kinds, kind),
     do: {Map.fetch!(@kinds, kind), expect(rest, ")", "expected ) after node test")}
 
-  defp node_test([{{:name, nil, local}, _} | rest], _), do: {{:name, nil, local}, rest}
+  defp node_test([{{:name, prefix, local}, offset} | rest], state),
+    do: {{:name, namespace(prefix, offset, state), local}, rest}
 
-  defp node_test([{{:name, prefix, local}, offset} | rest], state) do
+  defp node_test([{_, offset} | _], _), do: fail(offset, :syntax, "expected XPath node test")
+
+  defp namespace(nil, _, _), do: nil
+
+  defp namespace(prefix, offset, state) do
     case Map.fetch(state.namespaces, prefix) do
       {:ok, uri} ->
-        {{:name, uri, local}, rest}
+        uri
 
       :error ->
         fail(offset, :unbound_prefix, "undeclared XPath namespace prefix", %{prefix: prefix})
     end
   end
-
-  defp node_test([{_, offset} | _], _), do: fail(offset, :syntax, "expected XPath node test")
 
   defp predicates([{"[", offset} | rest], state, acc) do
     {expr, rest} = expr(rest, nest(state, offset))

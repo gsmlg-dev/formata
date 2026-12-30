@@ -134,9 +134,9 @@ defmodule Formata.XML.XPathTest do
       assert {:error, [%Error{code: :invalid_option}]} = XML.xpath(doc, ".", opts)
     end
 
-    assert {:error, [%Error{code: :unsupported_axis}]} = XPath.compile("namespace::*")
-    assert {:error, [%Error{code: :unsupported_function}]} = XPath.compile("id('a')")
-    assert {:error, [%Error{code: :unsupported_variable}]} = XPath.compile("$x")
+    assert {:error, [%Error{code: :unsupported_axis}]} = XPath.compile("invalid::*")
+    assert {:error, [%Error{code: :unsupported_function}]} = XPath.compile("document('a')")
+    assert {:error, [%Error{code: :unbound_prefix}]} = XPath.compile("$missing:x")
     assert {:error, [%Error{code: :invalid_character}]} = XPath.compile(<<255>>)
 
     assert {:error, [%Error{code: :syntax, location: %{line: 2, column: 4, offset: 9}}]} =
