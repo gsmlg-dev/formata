@@ -1,6 +1,6 @@
 ms.Additional/addB064 valid rejected:duplicate_declaration
 ms.Additional/addB071 valid unassessed:unresolved_reference
-ms.Additional/addB194 valid rejected:ambiguous_content
+ms.Additional/addB194 valid rejected:invalid_schema
 ms.Additional/addB32 invalid unassessed:syntax
 ms.Additional/addC001 valid unassessed:unresolved_reference
 ms.Additional/addC001/addC001.v valid blocked
@@ -8,6 +8,8 @@ ms.Additional/addC002 valid unassessed:unresolved_reference
 ms.Additional/addD003 valid rejected:duplicate_declaration
 ms.Additional/isDefault078 valid unassessed:unresolved_reference
 ms.Additional/isDefault078/isDefault078.v valid blocked
+ms.DataTypes/IDREFS_length006_395 invalid accepted
+ms.DataTypes/NMTOKENS_length006_438 invalid accepted
 ms.DataTypes/NMTOKENS_maxLength001_1468 valid rejected:invalid_facet
 ms.DataTypes/NMTOKENS_maxLength001_1468/NMTOKENS_maxLength001_1468.i invalid blocked
 ms.DataTypes/NMTOKENS_minLength001_1464 valid rejected:invalid_facet
@@ -22,6 +24,8 @@ ms.DataTypes/positiveInteger_maxExclusive001_1834/positiveInteger_maxExclusive00
 ms.DataTypes/positiveInteger_maxExclusive002_1835 valid rejected:invalid_facet
 ms.DataTypes/positiveInteger_maxExclusive002_1835/positiveInteger_maxExclusive002_1835.i invalid blocked
 ms.Element/elemZ027_c invalid accepted
+ms.Errata10/errF001 valid rejected:invalid_facet
+ms.Errata10/errF001/errF001.i invalid blocked
 ms.IdentityConstraint/idC019 valid rejected:namespace_not_imported
 ms.ModelGroups/mgO013 valid rejected:invalid_derivation
 ms.ModelGroups/mgO013/mgO013.i invalid blocked
@@ -50,8 +54,6 @@ ms.Schema/schZ011_a invalid unassessed:unresolved_reference
 ms.Schema/schZ011_b invalid unassessed:unresolved_reference
 ms.Schema/schZ011_c invalid unassessed:unresolved_reference
 ms.Schema/schZ015 valid rejected:namespace_mismatch
-ms.SimpleType/stE053 valid rejected:invalid_type
-ms.SimpleType/stE053/stE053.i invalid blocked
 ms.SimpleType/ste110 valid rejected:reference_cycle
 ms.SimpleType/ste110/ste110.i invalid blocked
 sun.Wildcard/pscontents00201m1/Negative invalid unassessed:mismatched_tag

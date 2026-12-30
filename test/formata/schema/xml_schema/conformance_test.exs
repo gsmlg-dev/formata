@@ -260,6 +260,31 @@ defmodule Formata.Schema.XMLSchema.ConformanceTest do
     assert {:error, [%Error{code: :ambiguous_content}]} = Schema.xml_schema(ambiguous)
   end
 
+  test "XSD 1.0 unions with an anySimpleType fallback retain typed fixed values" do
+    xsd = """
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:simpleType name="Either">
+        <xs:union memberTypes="xs:int xs:anySimpleType"/>
+      </xs:simpleType>
+      <xs:element name="number" type="Either" fixed="1"/>
+      <xs:element name="text" type="Either" fixed="a b"/>
+    </xs:schema>
+    """
+
+    check(xsd,
+      valid: ["<number>+01</number>", "<text>a b</text>"],
+      invalid: ["<number>1.0</number>", "<text>a  b</text>", "<text>a</text>"]
+    )
+
+    invalid =
+      String.replace(xsd, "</xs:schema>", """
+        <xs:simpleType name="Items"><xs:list itemType="Either"/></xs:simpleType>
+      </xs:schema>
+      """)
+
+    assert {:error, [%Error{code: :invalid_type}]} = Schema.xml_schema(invalid)
+  end
+
   defp check(xsd, cases) do
     assert {:ok, schema} = Schema.xml_schema(xsd)
 

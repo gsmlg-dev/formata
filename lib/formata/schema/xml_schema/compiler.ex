@@ -698,7 +698,9 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       case children do
         [%{tag: tag} = child | rest] when allow_model and (tag in @groups or tag == "group") ->
           {model, env} =
-            if tag == "group", do: group_ref(child, env, false), else: group(child, env)
+            if tag == "group",
+              do: group_ref(child, env, false, :content),
+              else: group(child, env, :content)
 
           empty = model.max == 0 or (model.members == [] and model.nullable)
           {if(empty, do: nil, else: model), rest, env}
@@ -746,7 +748,10 @@ defmodule Formata.Schema.XMLSchema.Compiler do
   defp attribute_group(node, env) do
     Node.allow(node, ["name"])
     {attrs, wildcard, env} = attributes(node, Node.children(node), charge(env, node))
-    {%{attrs: attrs, wildcard: wildcard}, env}
+    # A prohibition can remove a use in a direct restriction. It does
+    # not contribute an attribute use to a referenced group (§3.6.2).
+    uses = Map.reject(attrs, fn {_, attr} -> attr.use == "prohibited" end)
+    {%{attrs: uses, wildcard: wildcard}, env}
   end
 
   defp named_group(node, env) do
@@ -755,7 +760,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     case Node.children(node) do
       [%{tag: tag} = content] when tag in @groups ->
         Node.allow(content, [])
-        {model, env} = group(content, env)
+        {model, env} = group(content, env, :template)
         if env.groups, do: Model.check(model, env.registry, node)
         {model, charge(env, node, model.size)}
 
@@ -764,7 +769,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     end
   end
 
-  defp group_ref(node, env, nested?) do
+  defp group_ref(node, env, nested?, context) do
     Node.allow(node, ["ref" | @occurs])
     Node.empty(node)
     {min, max} = bounds(node)
@@ -775,10 +780,10 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       do: invalid(node, "invalid xs:all group reference")
 
     env = charge(env, node, model.size)
-    {Model.reference(model, min, max, node), env}
+    {Model.reference(model, min, max, node, context), env}
   end
 
-  defp group(node, env) do
+  defp group(node, env, context) do
     Node.allow(node, @occurs)
     {min, max} = bounds(node)
     all? = node.tag == "all"
@@ -787,7 +792,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {members, env} =
       Enum.map_reduce(Node.children(node), env, fn
         %{tag: "group"} = child, env when not all? ->
-          group_ref(child, env, true)
+          group_ref(child, env, true, context)
 
         %{tag: "any"} = child, env when not all? ->
           {lo, hi} = bounds(child)
@@ -821,13 +826,13 @@ defmodule Formata.Schema.XMLSchema.Compiler do
           {Model.leaf(decl, lo, hi), env}
 
         %{tag: tag} = child, env when tag in ["sequence", "choice"] and not all? ->
-          group(child, env)
+          group(child, env, context)
 
         child, _ ->
           Node.unsupported(child)
       end)
 
-    {Model.group(node.tag, members, min, max, node), env}
+    {Model.group(node.tag, members, min, max, node, context), env}
   end
 
   defp bounds(node) do

@@ -14,6 +14,44 @@ defmodule Formata.Schema.XMLSchema.CatalogTest do
     ~s(<xs:simpleType name="#{name}"><xs:restriction base="#{base}">#{facets}</xs:restriction></xs:simpleType>)
   end
 
+  test "the XML namespace declarations require an explicit resolver and preserve their types" do
+    import_xml = ~s(<xs:import namespace="http://www.w3.org/XML/1998/namespace"/>)
+
+    root = """
+    <xs:element name="row">
+      <xs:complexType>
+        <xs:attributeGroup ref="xml:specialAttrs"/>
+      </xs:complexType>
+    </xs:element>
+    """
+
+    resolver = fn %{
+                    kind: :import,
+                    namespace: "http://www.w3.org/XML/1998/namespace",
+                    location: nil
+                  } ->
+      {:ok, Schema.XMLSchema.xml_namespace_schema()}
+    end
+
+    assert {:error, [%{code: :resolver_required}]} = schema(import_xml <> root)
+    assert {:error, [%{code: :namespace_not_imported}]} = schema(root, resolver: resolver)
+    assert {:ok, compiled} = schema(import_xml <> root, resolver: resolver)
+
+    for attrs <- [
+          ~s(xml:lang=""),
+          ~s(xml:lang="zh-CN" xml:base="a/b" xml:space="preserve" xml:id="x")
+        ] do
+      assert :ok = Formata.validate("<row #{attrs}/>", compiled)
+    end
+
+    for attrs <- [~s(xml:lang="z_1"), ~s(xml:space="pre"), ~s(xml:id="1"), ~s(xml:misc="other")] do
+      assert {:error, [%{kind: :validation}]} = Formata.validate("<row #{attrs}/>", compiled)
+    end
+
+    assert {:error, [%{code: :limit_exceeded}]} =
+             schema(import_xml <> root, resolver: resolver, max_documents: 1)
+  end
+
   test "schema namespaces reserve built-in types and instance attributes" do
     in_namespace = fn ns, body ->
       Schema.xml_schema(
@@ -221,6 +259,33 @@ defmodule Formata.Schema.XMLSchema.CatalogTest do
              )
   end
 
+  test "a prohibition inside an attribute group contributes no use to a restriction" do
+    base = """
+    <xs:complexType name="Base"><xs:attribute name="a" type="xs:int"/></xs:complexType>
+    <xs:attributeGroup name="G"><xs:attribute name="a" use="prohibited"/></xs:attributeGroup>
+    <xs:attributeGroup name="Nested"><xs:attributeGroup ref="G"/></xs:attributeGroup>
+    <xs:element name="r">
+      <xs:complexType><xs:complexContent><xs:restriction base="Base">
+        <xs:attributeGroup ref="Nested"/>
+      </xs:restriction></xs:complexContent></xs:complexType>
+    </xs:element>
+    """
+
+    assert {:ok, grouped} = schema(base)
+    assert :ok = Formata.validate(~s(<r a="4"/>), grouped)
+    assert {:error, [%{code: :type}]} = Formata.validate(~s(<r a="oops"/>), grouped)
+
+    direct =
+      String.replace(
+        base,
+        ~s(<xs:attributeGroup ref="Nested"/>),
+        ~s(<xs:attribute name="a" use="prohibited"/>)
+      )
+
+    assert {:ok, restricted} = schema(direct)
+    assert {:error, [%{code: :prohibited}]} = Formata.validate(~s(<r a="4"/>), restricted)
+  end
+
   test "wildcard attribute uses are separate from explicitly prohibited uses" do
     body = ~s(<xs:element name="e"><xs:complexType><xs:attribute name="a" use="prohibited"/>)
     tail = "</xs:complexType></xs:element>"
@@ -228,6 +293,28 @@ defmodule Formata.Schema.XMLSchema.CatalogTest do
     assert {:error, _} = Formata.validate(~s(<e a="x"/>), strict)
     assert {:ok, lax} = schema(body <> ~s(<xs:anyAttribute processContents="lax"/>) <> tail)
     assert :ok = Formata.validate(~s(<e a="x"/>), lax)
+  end
+
+  test "appinfo and documentation validate anyURI source values without resolving them" do
+    for tag <- ["appinfo", "documentation"] do
+      annotate = fn uri ->
+        ~s(<xs:annotation><xs:#{tag} source="#{uri}"/></xs:annotation>)
+      end
+
+      for uri <- ["", "a b", "file:///docs", "//host", "urn:notes", "雪/文档"] do
+        assert {:ok, _} = schema(annotate.(uri), resolver: fn _ -> flunk("URI dereferenced") end)
+      end
+
+      for uri <- ["123foo:bar", "1http://host", "//", "%xz"] do
+        assert {:error, [%{code: :invalid_schema}]} = schema(annotate.(uri))
+      end
+
+      assert {:error, [%{code: :limit_exceeded}]} =
+               schema(annotate.(String.duplicate("x", 65_537)))
+    end
+
+    restriction = restrict("Uri", "xs:anyURI", ~s(<xs:enumeration value="//"/>))
+    assert {:error, [%{code: :invalid_facet}]} = schema(restriction)
   end
 
   test "check annotation attributes and unknown components without classifying XSD 1.1 as an error in 1.0" do

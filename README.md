@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.15.0"}
+    {:formata, "~> 0.16.0"}
   ]
 end
 ```
@@ -272,8 +272,10 @@ at validation time. DTDs remain disabled.
 The default `lexical_mode: :standard` uses current runtime character categories.
 Compile with `lexical_mode: :legacy` for historical Unicode 3.2 categories,
 older regular expression syntax and the original `--MM--` form of `xs:gMonth`.
-XSD 1.1 assertions remain unsupported. See the
-[W3C regression profile](docs/xsd-conformance.md) for scope and known gaps.
+For a locationless import of the XML namespace, your resolver can supply
+`Formata.Schema.XMLSchema.xml_namespace_schema/0`. XSD 1.1 assertions
+remain unsupported. The [W3C regression profiles](docs/xsd-conformance.md)
+cover both the June 2007 suite and revised XSD 1.0 verdicts.
 
 ## Pure validation versus casting
 

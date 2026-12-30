@@ -50,7 +50,12 @@ defmodule Formata.Schema.XMLSchema.Model do
 
   # References to one named group share the original declarations and error
   # paths, but each expanded particle needs a distinct position for UPA.
-  def reference(model, min, max, node) do
+  # A named model group is a template. UPA applies to the assembled
+  # content model (§3.8.6), where each particle has its own position.
+  def reference(model, min, max, node, :template),
+    do: group(model.kind, model.members, min, max, node, :template)
+
+  def reference(model, min, max, node, :content) do
     {members, _} = positions(model.members, node.path, 0)
     group(model.kind, members, min, max, node)
   end
@@ -66,7 +71,9 @@ defmodule Formata.Schema.XMLSchema.Model do
     end)
   end
 
-  def group(tag, members, min, max, node) do
+  def group(tag, members, min, max, node, context \\ :content) do
+    check_at = if context == :content, do: node
+
     # A 0..0 particle is absent. In particular it cannot supply an empty
     # alternative to a required choice.
     members = if max == 0, do: [], else: Enum.reject(members, &(&1.max == 0))
@@ -74,11 +81,11 @@ defmodule Formata.Schema.XMLSchema.Model do
     {first, nullable} =
       if tag == "sequence" do
         Enum.reduce_while(members, {@empty, true}, fn p, {acc, _} ->
-          entry = {merge(acc, p.first, node), p.nullable}
+          entry = {merge(acc, p.first, check_at), p.nullable}
           if p.nullable, do: {:cont, entry}, else: {:halt, entry}
         end)
       else
-        first = Enum.reduce(members, @empty, &merge(&2, &1.first, node))
+        first = Enum.reduce(members, @empty, &merge(&2, &1.first, check_at))
 
         empty =
           if tag == "choice",
@@ -124,7 +131,7 @@ defmodule Formata.Schema.XMLSchema.Model do
 
   def check(p, registry, node) do
     consistent(p, registry, %{}, node)
-    follow(p, @empty)
+    if node.tag != "group", do: follow(p, @empty)
   end
 
   defp consistent(%{kind: :wildcard}, _, seen, _), do: seen

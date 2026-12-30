@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
+### Fixed
+
+- Check URI references, inherited exact-length bounds, unions containing `xs:anySimpleType`, prohibited attributes and group determinism in XSD 1.0.
+- Provide an opt-in XML namespace schema for offline imports.
+
+### Conformance
+
+- Check a pinned revision of the W3C suite alongside the two historical profiles. The revised selection matches 38,883 of 38,900 verdicts with zero unexpected acceptances, three unexpected rejections, 13 unassessed and one blocked.
+- Preserve the historical baselines and document the changed verdicts. Historical standard and legacy runs retain nine and seven unexpected acceptances respectively.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added

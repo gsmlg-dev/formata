@@ -75,6 +75,10 @@ defmodule Formata.Schema.XMLSchema do
   during compilation. The compiled schema omits the callback and ignores
   instance schema location hints.
 
+  For an explicit import of the XML namespace, a resolver can return
+  `{:ok, xml_namespace_schema()}` to supply the XML attribute declarations
+  offline. See `xml_namespace_schema/0` for an example.
+
   Use `:unavailable` for a missing resource that contributes no declarations.
   All component references still have to resolve. A nonempty redefinition
   requires its original document. Return `{:error, reason}` to reject resolution
@@ -114,6 +118,58 @@ defmodule Formata.Schema.XMLSchema do
 
   @type input :: binary | Document.t() | Element.t()
   @fields [backend: __MODULE__, format: :xml]
+
+  @doc """
+  Returns an offline XSD for the XML namespace.
+
+  This supplies the declarations from [the W3C XML namespace schema](https://www.w3.org/2001/xml.xsd)
+  for `xml:base`, `xml:lang`, `xml:space`, `xml:id` and `xml:specialAttrs`.
+  The caller chooses when to supply it. Import rules, component checks and
+  resource limits apply as for any other schema.
+
+      iex> resolver = fn
+      ...>   %{kind: :import, namespace: "http://www.w3.org/XML/1998/namespace", location: nil} ->
+      ...>     {:ok, Formata.Schema.XMLSchema.xml_namespace_schema()}
+      ...>   _ -> {:error, :outside_catalog}
+      ...> end
+      iex> xsd = ~s(<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="http://www.w3.org/XML/1998/namespace"/></xs:schema>)
+      iex> {:ok, _schema} = Formata.Schema.xml_schema(xsd, resolver: resolver)
+      iex> :ok
+      :ok
+  """
+  @spec xml_namespace_schema() :: binary()
+  def xml_namespace_schema do
+    """
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+               targetNamespace="http://www.w3.org/XML/1998/namespace">
+      <xs:attribute name="base" type="xs:anyURI"/>
+      <xs:attribute name="id" type="xs:ID"/>
+      <xs:attribute name="lang">
+        <xs:simpleType>
+          <xs:union memberTypes="xs:language">
+            <xs:simpleType>
+              <xs:restriction base="xs:string"><xs:enumeration value=""/></xs:restriction>
+            </xs:simpleType>
+          </xs:union>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attribute name="space">
+        <xs:simpleType>
+          <xs:restriction base="xs:NCName">
+            <xs:enumeration value="default"/>
+            <xs:enumeration value="preserve"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attributeGroup name="specialAttrs">
+        <xs:attribute ref="xml:base"/>
+        <xs:attribute ref="xml:lang"/>
+        <xs:attribute ref="xml:space"/>
+        <xs:attribute ref="xml:id"/>
+      </xs:attributeGroup>
+    </xs:schema>
+    """
+  end
 
   @doc """
   Compiles an XSD for reuse with `Formata.validate/3`.

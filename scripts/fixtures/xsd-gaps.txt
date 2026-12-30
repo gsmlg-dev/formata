@@ -18,6 +18,8 @@ ms.Annotations/annotA013 valid unassessed:resolution_failed
 ms.Annotations/annotA014 valid unassessed:resolution_failed
 ms.AttributeGroup/attgD034/attgD034.v valid rejected:unexpected_attribute
 ms.ComplexType/ctL021/ctL021.v valid rejected:unexpected_attribute
+ms.DataTypes/IDREFS_length006_395 invalid accepted
+ms.DataTypes/NMTOKENS_length006_438 invalid accepted
 ms.DataTypes/NMTOKENS_maxLength001_1468 valid rejected:invalid_facet
 ms.DataTypes/NMTOKENS_maxLength001_1468/NMTOKENS_maxLength001_1468.i invalid blocked
 ms.DataTypes/NMTOKENS_minLength001_1464 valid rejected:invalid_facet
@@ -97,6 +99,8 @@ ms.Element/elemZ022b valid unassessed:resolution_failed
 ms.Element/elemZ022b/elemZ022b.v valid blocked
 ms.Element/elemZ027_c invalid accepted
 ms.Errata10/errE006/errE006.v valid rejected:type
+ms.Errata10/errF001 valid rejected:invalid_facet
+ms.Errata10/errF001/errF001.i invalid blocked
 ms.IdentityConstraint/idC019 valid rejected:namespace_not_imported
 ms.IdentityConstraint/idZ003 invalid unassessed:resolution_failed
 ms.ModelGroups/mgO013 valid rejected:invalid_derivation
@@ -198,8 +202,6 @@ ms.Schema/schZ012_a valid unassessed:resolution_failed
 ms.Schema/schZ012_b valid unassessed:resolution_failed
 ms.Schema/schZ012_c valid unassessed:resolution_failed
 ms.Schema/schZ015 valid rejected:namespace_mismatch
-ms.SimpleType/stE053 valid rejected:invalid_type
-ms.SimpleType/stE053/stE053.i invalid blocked
 ms.SimpleType/stE075 valid rejected:type
 ms.SimpleType/stE075/stE075.i invalid blocked
 ms.SimpleType/stE096 valid rejected:type

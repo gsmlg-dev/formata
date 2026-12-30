@@ -1,0 +1,17 @@
+ms.Additional/addB32 invalid unassessed:syntax
+ms.Attribute/attP031/attP031.i valid rejected:prohibited
+ms.ModelGroups/mgO020 invalid unassessed:resolution_failed
+ms.ModelGroups/mgP041 invalid unassessed:resolution_failed
+ms.ModelGroups/mgP050 invalid unassessed:resolution_failed
+ms.Particles/particlesZ001 valid rejected:invalid_derivation
+ms.Particles/particlesZ001/particlesZ001.i invalid blocked
+ms.Regex/reZ006i/reZ006i.i valid rejected:pattern
+ms.Schema/schB4 invalid unassessed:incomplete
+ms.Schema/schE5 invalid unassessed:incomplete
+ms.Schema/schH5 invalid unassessed:incomplete
+ms.Schema/schZ011_a invalid unassessed:unresolved_reference
+ms.Schema/schZ011_b invalid unassessed:unresolved_reference
+ms.Schema/schZ011_c invalid unassessed:unresolved_reference
+sun.Wildcard/pscontents00201m1/Negative invalid unassessed:mismatched_tag
+sun.Wildcard/pscontents00301m2/Negative invalid unassessed:mismatched_tag
+sun.Wildcard/pscontents00302m2/Negative invalid unassessed:incomplete

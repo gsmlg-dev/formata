@@ -3,7 +3,7 @@ defmodule Formata.Schema.XMLSchema.Node do
 
   alias Formata.Error
   alias Formata.Schema.XMLSchema
-  alias Formata.Schema.XMLSchema.Names
+  alias Formata.Schema.XMLSchema.{Names, Simple}
   alias Formata.XML.{CDATA, Element, Name, Namespaces}
 
   @xsd "http://www.w3.org/2001/XMLSchema"
@@ -86,13 +86,10 @@ defmodule Formata.Schema.XMLSchema.Node do
       when tag in ["appinfo", "documentation"] ->
         Enum.each(item.attributes, fn
           %{name: %Name{uri: @xml, local: "lang"}, value: lang} when tag == "documentation" ->
-            {:ok, type} = Formata.Schema.XMLSchema.Simple.builtin("language")
+            annotation_value(node, "xml:lang", "language", lang)
 
-            unless match?({:ok, _}, Formata.Schema.XMLSchema.Simple.parse(type, lang)),
-              do: fail(node, :invalid_schema, "invalid xml:lang on documentation")
-
-          %{name: %Name{uri: nil, local: "source"}} ->
-            :ok
+          %{name: %Name{uri: nil, local: "source"}, value: source} ->
+            annotation_value(node, "source", "anyURI", source)
 
           %{name: %Name{uri: ns}} when ns in [nil, @xsd] ->
             fail(node, :invalid_schema, "invalid attribute on #{tag}")
@@ -113,6 +110,16 @@ defmodule Formata.Schema.XMLSchema.Node do
       _ ->
         :ok
     end)
+  end
+
+  defp annotation_value(node, attribute, type, value) do
+    {:ok, simple} = Simple.builtin(type)
+
+    case Simple.parse(simple, value) do
+      {:ok, _} -> :ok
+      {:error, :limit_exceeded, message} -> fail(node, :limit_exceeded, message)
+      _ -> fail(node, :invalid_schema, "invalid #{attribute} in annotation")
+    end
   end
 
   defp whitespace!(node, text) do

@@ -21,7 +21,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
             patterns: [],
             members: [],
             cost: 1,
-            contains_list: false
+            list_item?: true
 
   @type t :: %__MODULE__{}
   @type failure :: {:error, atom, String.t()}
@@ -55,7 +55,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
     cond do
       name == "anySimpleType" ->
-        {:ok, %{type | family: :any, whitespace: :preserve}}
+        {:ok, %{type | family: :any, whitespace: :preserve, list_item?: false}}
 
       name == "string" ->
         {:ok, %{type | family: :string, whitespace: :preserve}}
@@ -116,13 +116,13 @@ defmodule Formata.Schema.XMLSchema.Simple do
   @spec list(t, MapSet.t()) :: {:ok, t} | failure
   def list(item, notations \\ MapSet.new())
 
-  def list(%__MODULE__{contains_list: false, family: f} = item, notations) when f != :any do
+  def list(%__MODULE__{list_item?: true} = item, notations) do
     bounded(%__MODULE__{
       name: "list",
       family: :list,
       members: [member_type(item, notations)],
       cost: item.cost + 1,
-      contains_list: true
+      list_item?: false
     })
   end
 
@@ -132,17 +132,19 @@ defmodule Formata.Schema.XMLSchema.Simple do
   @spec union([t]) :: {:ok, t} | failure
   @spec union([t], MapSet.t()) :: {:ok, t} | failure
   def union(types, notations \\ MapSet.new()) do
-    if types != [] and Enum.all?(types, &match?(%__MODULE__{family: f} when f != :any, &1)) do
+    # The XSD 1.0 verdict for W3C stE053 permits xs:anySimpleType in a
+    # union. A list of that union still requires *all* members to be atomic.
+    if types != [] and Enum.all?(types, &is_struct(&1, __MODULE__)) do
       bounded(%__MODULE__{
         name: "union",
         family: :union,
         members: Enum.map(types, &member_type(&1, notations)),
         whitespace: :preserve,
         cost: Enum.reduce(types, 1, &(&1.cost + &2)),
-        contains_list: Enum.any?(types, & &1.contains_list)
+        list_item?: Enum.all?(types, & &1.list_item?)
       })
     else
-      {:error, :invalid_type, "union requires atomic, list or union members"}
+      {:error, :invalid_type, "union requires one or more simple types"}
     end
   end
 
@@ -172,8 +174,6 @@ defmodule Formata.Schema.XMLSchema.Simple do
         do: invalid("duplicate #{name} facet")
     end
 
-    exclusive(grouped, ["length", "minLength"])
-    exclusive(grouped, ["length", "maxLength"])
     exclusive(grouped, ["minExclusive", "minInclusive"])
     exclusive(grouped, ["maxExclusive", "maxInclusive"])
 
@@ -187,6 +187,15 @@ defmodule Formata.Schema.XMLSchema.Simple do
     for name <- base.fixed do
       if facet_value(type, name) != facet_value(base, name),
         do: invalid("cannot change a fixed #{name} facet")
+    end
+
+    # Part 2 §4.3.1.4. A length may coexist with an inherited bound,
+    # including a restatement of that exact bound. Once length has been
+    # established a descendant cannot introduce a new bound either.
+    if type.facets["length"] do
+      for key <- ~w(minLength maxLength),
+          type.facets[key] != base.facets[key],
+          do: invalid("cannot combine length with a new #{key} constraint")
     end
 
     check_combination(type.facets)
@@ -455,12 +464,18 @@ defmodule Formata.Schema.XMLSchema.Simple do
     escaped =
       URI.encode(s, &(&1 in 33..126 and &1 not in [34, 60, 62, 92, 94, 96, 123, 124, 125]))
 
-    if not Regex.match?(~r/%(?![A-Fa-f0-9]{2})/, s) and is_map(:uri_string.parse(escaped)),
+    if not Regex.match?(~r/%(?![A-Fa-f0-9]{2})/, s) and uri_reference?(:uri_string.parse(escaped)),
       do: {:ok, {:uri, s}},
       else: :error
   end
 
   defp lexical(%{family: f}, s) when f in [:string, :any], do: {:ok, s}
+
+  # XSD 1.0 references RFC 2396. The OTP RFC 3986 parser also permits a
+  # bare network-path prefix and an empty scheme-specific part (W3C 4048).
+  defp uri_reference?(%{host: "", path: ""}), do: false
+  defp uri_reference?(%{scheme: _, path: ""} = uri), do: Map.has_key?(uri, :host)
+  defp uri_reference?(uri), do: is_map(uri)
 
   # Each language subtag has 1-8 characters. Only the first is letters-only.
   defp language?("", n, _), do: n > 0

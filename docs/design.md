@@ -222,7 +222,11 @@ of `IsSpecials`. General categories use the runtime Unicode tables by default.
 Compiling with `lexical_mode: :legacy` switches to Unicode 3.2 categories,
 permits selected historical pattern forms and accepts `--MM--` for gMonth.
 This option does not change resource resolution or root validation.
-Validation never mutates the tree or inserts defaults.
+Validation never mutates the tree or inserts defaults. An explicit
+resolver can supply built-in declarations for the XML namespace. Model
+group references are expanded in the containing type before checking for
+ambiguous particles. A union can include `xs:anySimpleType`, but a list
+cannot use such a union for its items.
 
 XML input limits apply to both schemas and instances. Compilation defaults
 to `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.

@@ -67,9 +67,29 @@ defmodule Formata.Schema.XMLSchema.SimpleTest do
 
     accepts(type("anyURI"), ["", "../image", "https://example.org/a%20b", "urn:example", "雪 x"], [
       "%zz",
+      "//",
+      "scheme:",
+      "123scheme:here",
       "http://[",
       "a#b#c"
     ])
+  end
+
+  test "a length may restate an inherited minimum or maximum without changing its value" do
+    for name <- ["IDREFS", "NMTOKENS", "ENTITIES"] do
+      list = restriction(type(name), [{"length", "2"}, {"minLength", "01"}])
+      accepts(list, ["one two"], ["", "one", "one two three"])
+
+      assert {:error, :invalid_facet, _} =
+               Simple.restrict(type(name), [{"length", "2"}, {"minLength", "2"}])
+    end
+
+    base = restriction(type("string"), [{"maxLength", "5"}])
+    exact = restriction(base, [{"length", "3"}, {"maxLength", "5"}])
+    accepts(exact, ["abc"], ["ab", "abcd"])
+    assert {:error, :invalid_facet, _} = Simple.restrict(exact, [{"maxLength", "4"}])
+    assert {:error, :invalid_facet, _} = Simple.restrict(exact, [{"minLength", "1"}])
+    assert {:error, :invalid_facet, _} = Simple.restrict(base, [{"length", "6"}])
   end
 
   test "binary length means octets and base64 pad bits must be zero" do
@@ -293,12 +313,17 @@ defmodule Formata.Schema.XMLSchema.SimpleTest do
     assert {:error, :invalid_pattern, _} = Simple.restrict(root, [{"pattern", "["}])
   end
 
-  test "anySimpleType accepts simple content but has no variety for derivation" do
+  test "anySimpleType is a legal XSD 1.0 union member but cannot supply atomic list items" do
     any = type("anySimpleType")
     assert {:ok, "  x  "} = Simple.parse(any, "  x  ")
     assert {:error, :invalid_type, _} = Simple.restrict(any, [])
     assert {:error, :invalid_type, _} = Simple.list(any)
-    assert {:error, :invalid_type, _} = Simple.union([type("int"), any])
+    assert {:ok, union} = Simple.union([type("int"), any])
+    assert Simple.parse(union, "001") == Simple.parse(type("int"), "1")
+    assert {:ok, "  x  "} = Simple.parse(union, "  x  ")
+    assert {:error, :invalid_type, _} = Simple.list(union)
+    assert {:ok, nested} = Simple.union([type("boolean"), union])
+    assert {:error, :invalid_type, _} = Simple.list(nested)
   end
 
   test "list lengths use item count and union members are tried in declaration order" do

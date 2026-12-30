@@ -9,6 +9,69 @@ defmodule Formata.Schema.XMLSchema.ParticleConformanceTest do
     )
   end
 
+  test "an explicit block set must retain every method inherited from #all" do
+    restrict = fn methods ->
+      compile("""
+      <xs:complexType name="Base">
+        <xs:sequence><xs:element name="x" block="#all"/></xs:sequence>
+      </xs:complexType>
+      <xs:complexType name="Derived">
+        <xs:complexContent><xs:restriction base="Base">
+          <xs:sequence><xs:element name="x" block="#{methods}"/></xs:sequence>
+        </xs:restriction></xs:complexContent>
+      </xs:complexType>
+      """)
+    end
+
+    methods = ~w(extension substitution restriction)
+    assert {:ok, _} = restrict.(Enum.join(methods, " "))
+
+    for omitted <- methods do
+      assert {:error, [%{code: :invalid_derivation}]} =
+               restrict.(Enum.join(methods -- [omitted], " "))
+    end
+  end
+
+  test "a substitution block applies to references to the blocked head" do
+    schema = """
+    <xs:element name="item" substitutionGroup="middle"/>
+    <xs:element name="middle" substitutionGroup="outer" block="substitution"/>
+    <xs:element name="outer"/>
+    <xs:element name="open"><xs:complexType>
+      <xs:sequence><xs:element ref="outer"/></xs:sequence>
+    </xs:complexType></xs:element>
+    <xs:element name="closed"><xs:complexType>
+      <xs:sequence><xs:element ref="middle"/></xs:sequence>
+    </xs:complexType></xs:element>
+    """
+
+    assert {:ok, compiled} = compile(schema)
+    assert :ok = Formata.validate("<open><item/></open>", compiled)
+    assert :ok = Formata.validate("<closed><middle/></closed>", compiled)
+
+    assert {:error, [%{kind: :validation}]} =
+             Formata.validate("<closed><item/></closed>", compiled)
+  end
+
+  test "UPA applies when a named group participates in a content model" do
+    for particles <- [
+          ~s(<xs:choice><xs:any/><xs:element name="x"/></xs:choice>),
+          ~s(<xs:sequence><xs:element name="a"/><xs:any minOccurs="0"/><xs:element name="x"/></xs:sequence>)
+        ] do
+      groups = """
+      <xs:group name="inner">#{particles}</xs:group>
+      <xs:group name="outer"><xs:sequence><xs:group ref="inner"/></xs:sequence></xs:group>
+      """
+
+      assert {:ok, _} = compile(groups)
+
+      for group <- ~w(inner outer) do
+        use_group = ~s(<xs:complexType name="Used"><xs:group ref="#{group}"/></xs:complexType>)
+        assert {:error, [%{code: :ambiguous_content}]} = compile(groups <> use_group)
+      end
+    end
+  end
+
   test "a local type can restrict its parent across an element boundary" do
     body = """
     <xs:complexType name="tree">
