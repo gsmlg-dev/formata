@@ -1,6 +1,6 @@
 defmodule Formata.XML.XSLT do
   @moduledoc """
-  Compile and run an XML-output subset of XSLT 1.0.
+  Compile and run a subset of XSLT 1.0 with XML, HTML and text output.
 
   The source and stylesheet can be UTF-8 binaries, XML documents or standalone
   elements. A compiled stylesheet can be reused across documents. Its XPath
@@ -20,8 +20,9 @@ defmodule Formata.XML.XSLT do
 
   Templates support matching and named calls, modes, parameters, lexical
   variables, branching, iteration, literal and computed XML nodes, copying
-  and attribute value templates. Only XML 1.0 results with one document
-  element are accepted. The serializer emits a UTF-8 declaration unless
+  and attribute value templates. Serialization uses UTF-8. The text method
+  returns all descendant text. An unqualified HTML root selects HTML by
+  default. For XML the serializer emits a declaration unless
   `xsl:output` specifies `omit-xml-declaration="yes"`.
 
   Imports and includes require an explicit compile-time `:resolver`. The
@@ -40,7 +41,7 @@ defmodule Formata.XML.XSLT do
 
     * `:params` — map of global stylesheet parameters, keyed by unqualified
       names or `{uri, local}` pairs. Values can be strings, booleans or numbers.
-    * `:max_output_bytes` — serialized XML bytes (16 MiB).
+    * `:max_output_bytes` — serialized result bytes (16 MiB).
     * `:max_operations` — shared instruction and XPath budget (2,000,000).
     * `:max_template_depth` — nested template invocations (256).
     * `:max_index_nodes` — source XPath nodes including attributes and
@@ -49,7 +50,7 @@ defmodule Formata.XML.XSLT do
   """
   alias Formata.Error
   alias Formata.XML.{Document, Element, Encoder, Limits, Parser, Syntax}
-  alias Formata.XML.XSLT.{Compiler, Runtime}
+  alias Formata.XML.XSLT.{Compiler, Output, Result, Runtime}
   @enforce_keys [:program]
   defstruct [:program]
   @opaque t :: %__MODULE__{program: map}
@@ -107,7 +108,7 @@ defmodule Formata.XML.XSLT do
     {:xslt, error} -> {:error, [error]}
   end
 
-  @doc "Transforms the source into one UTF-8 XML document."
+  @doc "Transforms the source into UTF-8 XML, HTML or text."
   @spec transform(input, input | t, keyword) :: {:ok, binary} | {:error, Formata.XML.errors()}
   def transform(source, stylesheet, opts \\ []), do: execute(source, stylesheet, opts, :binary)
 
@@ -124,11 +125,27 @@ defmodule Formata.XML.XSLT do
          {:ok, limits} <- Limits.parse(xml),
          {:ok, config} <- options(args),
          {:ok, sheet} <- compiled(stylesheet, limits, modules),
-         {:ok, doc} <- document(source, limits),
-         result <- Runtime.transform(doc, sheet.program, config, limits),
-         {:ok, data} <-
-           Encoder.encode_to_iodata(result, %{limits | max_bytes: config.max_output_bytes}) do
-      {:ok, if(mode == :document, do: result, else: IO.iodata_to_binary(data))}
+         {:ok, doc} <- document(source, limits) do
+      output = sheet.program.output
+      # The text method discards markup. Bound intermediate construction
+      # separately and apply the caller's byte limit to the actual output.
+      build =
+        if output["method"] == "text" and mode == :binary,
+          do: %{config | max_output_bytes: max(limits.max_bytes, config.max_output_bytes)},
+          else: config
+
+      items = Runtime.transform(doc, sheet.program, build, limits)
+
+      if mode == :document or Output.method(items, output) == "xml" do
+        result = Result.document(items, output)
+
+        with {:ok, data} <-
+               Encoder.encode_to_iodata(result, %{limits | max_bytes: config.max_output_bytes}) do
+          {:ok, if(mode == :document, do: result, else: IO.iodata_to_binary(data))}
+        end
+      else
+        Output.serialize(items, output, config)
+      end
     end
   catch
     {:xslt, error} ->

@@ -215,7 +215,7 @@ defmodule Formata.XML.XSLTTest do
           "<r/>",
           sheet(~s(<xsl:include href="file:///etc/passwd"/>)),
           sheet(~s(<xsl:import href="https://invalid.example/"/>)),
-          sheet(~s(<xsl:output method="html"/>)),
+          sheet(~s(<xsl:output method="unknown"/>)),
           sheet(~s(<xsl:template match="parent::x"/>)),
           sheet(~s(<xsl:template match="a" priority="NaN"/>)),
           sheet(~s(<xsl:template match="q:not-bound"/>)),

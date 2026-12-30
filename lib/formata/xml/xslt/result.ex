@@ -21,8 +21,7 @@ defmodule Formata.XML.XSLT.Result do
   # child content. Text is joined once when the frame closes.
   def root, do: %{name: nil, items: [], scope: Namespaces.initial(), depth: -1, text_bytes: 0}
 
-  def document(state, output) do
-    items = children(state.frame)
+  def document(items, output) do
     items = Enum.reject(items, &(is_binary(&1) and Compiler.whitespace?(&1)))
     {before, rest} = Enum.split_while(items, &misc?/1)
 

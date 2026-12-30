@@ -285,6 +285,18 @@ defmodule Formata.XML.XPath.Evaluator do
   defp call("position", [], context, budget), do: {context.position * 1.0, budget}
   defp call("last", [], context, budget), do: {context.size * 1.0, budget}
 
+  defp call("generate-id", [arg], context, budget) do
+    {ids, budget} = eval(arg, context, budget)
+
+    result =
+      case nodes(ids) do
+        [] -> ""
+        [id | _] -> "n" <> Integer.to_string(id)
+      end
+
+    {result, Budget.string(budget, result)}
+  end
+
   defp call("count", [arg], context, budget) do
     {ids, budget} = eval(arg, context, budget)
     {length(nodes(ids)) * 1.0, budget}

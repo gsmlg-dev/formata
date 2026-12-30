@@ -16,7 +16,7 @@ no processes or global caches.
 | `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
 | `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
 | `Formata.XML.XPath` | XPath expression compilation and evaluation on XML trees |
-| `Formata.XML.XSLT` | XSLT stylesheet compilation and transformation into XML |
+| `Formata.XML.XSLT` | XSLT stylesheet compilation and transformation into XML, HTML or text |
 | `Formata.XML.C14N` | Canonical UTF-8 serialization of whole documents and selected subtrees |
 | `Formata.Codec.JSON.Stream` | Incremental single-document JSON parser (events) |
 | `Formata.Codec.JSON5` parser (internal `JSON5.Parser`) | JSON5 1.0.0 parser |
@@ -366,8 +366,9 @@ the original node positions before updating the iteration context. A
 result tree fragment retains its nodes for copying and its text for XPath.
 
 The result builder accumulates namespace bindings and attributes before
-children. Both the tree and binary entry points check the final document
-with the XML encoder. The runtime shares one operation budget across all
+children. The document API and XML method validate with the XML encoder.
+HTML and text serialize directly from ordered result nodes, counting output
+bytes as they go. The runtime shares one operation budget across all
 XPath evaluations and template calls. Resolution of includes and
 imports happens only through the caller's compile-time catalog. See the [XSLT guide](xslt.md) for the supported subset.
 

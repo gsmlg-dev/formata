@@ -137,6 +137,7 @@ defmodule Formata.XML.XPath.Parser do
     arity =
       case {state.dialect, name} do
         {:xslt, "key"} -> 2..2
+        {:xslt, "generate-id"} -> 1..1
         {:xslt, "current"} -> 0..0
         _ -> Values.arity(name)
       end

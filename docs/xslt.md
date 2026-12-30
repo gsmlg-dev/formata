@@ -39,9 +39,9 @@ XSLT.transform(source, program, params: %{"minimum" => 10})
 ```
 
 `Formata.XML.XSLT.transform_to_document/3` returns the result as a validated
-XML document for further queries or schema validation. Both result forms
+XML document for further queries or schema validation. This API and XML serialization
 require a single document element and allow comments and processing
-instructions around it. The serializer escapes text and attributes and
+instructions around it. The XML serializer escapes text and attributes and
 emits a UTF-8 XML declaration by default.
 
 ## Supported subset
@@ -60,7 +60,7 @@ for the following operations.
 | Construction | Literal result elements, `xsl:element`, `xsl:attribute`, `xsl:value-of`, `xsl:text`, `xsl:comment`, `xsl:processing-instruction`, `xsl:copy` and `xsl:copy-of`. Attributes must precede children. A computed attribute cannot declare `xmlns`. Use `{{` and `}}` for literal braces in attribute value templates. |
 | Namespaces | XPath unprefixed tests match names without a namespace. Use `exclude-result-prefixes` to omit unused stylesheet bindings. Copying elements retains their in-scope bindings. |
 | Whitespace | `xsl:strip-space`, `xsl:preserve-space`, `xml:space` and explicit `xsl:text`. CDATA boundaries are merged before whitespace handling. |
-| Output | Unindented XML 1.0, UTF-8, `omit-xml-declaration` and `standalone`. |
+| Output | UTF-8 XML 1.0 (unindented), HTML or text. XML honors `omit-xml-declaration` and `standalone`. |
 
 Global parameters use unqualified strings or `{uri, local}` pairs as keys.
 Supply binary, boolean, floating-point or exactly representable integer
@@ -106,9 +106,25 @@ and reverse declaration order break ties within a precedence level.
   explicit values, decimal grouping, Latin letters and Roman numerals.
   Locale-specific numbering alphabets are unsupported.
 
+## Output methods
+
+Use `<xsl:output method="text"/>` to concatenate descendant text in document
+order without escaping or markup. The result can be empty. Use
+`<xsl:output method="html"/>` for HTML void elements, boolean attributes,
+UTF-8 URI escaping and charset metadata in the head. HTML is compact.
+Indentation is a hint. HTML preserves raw script and style content, so
+sanitize untrusted data before using it in these contexts. HTML and text
+can serialize a sequence of results.
+
+Without an explicit method, an unqualified first element named `html`
+(case insensitive) selects HTML if all preceding text is XML whitespace.
+Otherwise Formata uses XML. Set the method explicitly for HTML-only options.
+`generate-id(nodes)` returns a transformation-local identifier for the
+first node in document order or the empty string for an empty node-set.
+
 ## Scope and limits
 
-Unsupported features include HTML and text serialization, locale-sensitive
+Unsupported features include non-UTF-8 output, locale-sensitive
 sorting, standalone namespace node copying, extension instructions and
 `document()`. There is no implicit file access, network resolution, DTD
 processing, dynamic code execution or option to turn off output escaping.
@@ -141,10 +157,27 @@ also produce XML encoder errors.
 Run `mix test test/formata/xml/xslt_test.exs test/formata/xml/xslt` for
 the XSLT tests. With `lxml` available in the Python environment specified
 by `FORMATA_XPATH_REFERENCE_PYTHON` or on the default `python3` path, the
-tests also compare 135 stylesheets across seven documents with libxslt.
-The comparison uses expanded names, attributes and ordered content.
+tests also compare 1,442 transformations against libxslt, including module
+resolution, keys, numbering, attribute sets and serialization.
 
 The secondary sort key `position()` has a dedicated regression test.
 Formata evaluates every key in the original, unsorted context. This
 agrees with JDK 21 for the tested inputs. Results for this case can
 differ from libxslt.
+
+### Apache Xalan comparison
+
+Download the [pinned Apache Xalan tests](https://codeload.github.com/apache/xalan-test/zip/5120be9b3704a724ff0205b750d3cb409b62869b)
+and run `mix run --no-start scripts/check_xslt_conformance.exs /path/to/xalan.zip`.
+The offline runner verifies SHA-256 and pairs 1,690 `conf-gold` output files
+with same-stem XML and XSL inputs. Seven outputs lack matching inputs.
+The resolver only reads archive fixtures. ISO-8859-1 XML inputs are
+transcoded to UTF-8. The expected bytes are unchanged.
+
+HTML and text require exact bytes. XML also accepts equivalent parsed
+trees, ignoring the declaration, prefix spelling, attribute order,
+namespace declarations and CDATA boundaries. The 0.15.0 baseline matches
+1,365 cases. All 325 gaps (including unsupported features and disabled
+DTDs) are tracked by name and outcome in `scripts/fixtures/xslt-gaps.txt`.
+Any change fails the check. Use `--list` to inspect the gaps or `--strict`
+to fail on every remaining gap.

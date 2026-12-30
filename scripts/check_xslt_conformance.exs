@@ -1,0 +1,152 @@
+# Offline Apache Xalan 1.0 comparison. See docs/xslt.md for the archive.
+defmodule XSLTConformance do
+  alias Formata.XML
+  alias Formata.XML.{CDATA, Document, Element, XSLT}
+
+  @sha "5120be9b3704a724ff0205b750d3cb409b62869b"
+  @base "xalan-test-#{@sha}/tests/"
+  @digest "698476b3c9ef8f15b75924a9e43126d8ae9841d23cf0af904eeeb79d62d348dc"
+  @baseline Path.join(__DIR__, "fixtures/xslt-gaps.txt")
+
+  def run(argv) do
+    {opts, [path]} = OptionParser.parse!(argv, strict: [list: :boolean, strict: :boolean])
+    unless Code.ensure_loaded?(:crypto), do: Mix.ensure_application!(:crypto)
+    bytes = File.read!(path)
+
+    unless Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) == @digest,
+      do: raise("expected Apache Xalan test archive at #{@sha}")
+
+    {:ok, files} =
+      :zip.extract(bytes, [
+        :memory,
+        file_filter: fn entry ->
+          String.starts_with?(List.to_string(elem(entry, 1)), @base <> "conf")
+        end
+      ])
+
+    catalog =
+      for {path, data} <- files,
+          @base <> key <- [List.to_string(path)],
+          into: %{},
+          do: {key, utf8(key, data)}
+
+    tests =
+      for {"conf-gold/" <> path, expected} <- catalog,
+          String.ends_with?(path, ".out"),
+          name = String.trim_trailing(path, ".out"),
+          Map.has_key?(catalog, "conf/" <> name <> ".xsl"),
+          Map.has_key?(catalog, "conf/" <> name <> ".xml"),
+          do: {name, expected}
+
+    unless length(tests) == 1690, do: raise("unexpected catalog")
+
+    gaps =
+      for {name, expected} <- Enum.sort(tests),
+          result = check(name, expected, catalog),
+          result != :pass,
+          do: "#{name} #{result}"
+
+    IO.puts(
+      :stderr,
+      "#{length(tests) - length(gaps)}/#{length(tests)} matched, #{length(gaps)} gaps"
+    )
+
+    if opts[:list], do: Enum.each(gaps, &IO.puts/1)
+    baseline = File.read!(@baseline) |> String.split("\n", trim: true)
+
+    if gaps != baseline do
+      Enum.each(gaps -- baseline, &IO.puts(:stderr, "+ " <> &1))
+      Enum.each(baseline -- gaps, &IO.puts(:stderr, "- " <> &1))
+      raise "XSLT results changed, review the differences"
+    end
+
+    if opts[:strict] && gaps != [], do: System.halt(1)
+  end
+
+  # Convert the archive's single-byte XML input fixtures to the UTF-8
+  # contract of the XML parser. Expected output bytes are never rewritten.
+  defp utf8("conf/" <> _, bytes) do
+    declaration = ~r/\A<\?xml\s+[^?]*encoding\s*=\s*["']iso-8859-1["']/i
+
+    if Regex.match?(declaration, bytes) do
+      converted = :unicode.characters_to_binary(bytes, :latin1, :utf8)
+
+      Regex.replace(declaration, converted, fn prefix ->
+        Regex.replace(~r/iso-8859-1/i, prefix, "UTF-8")
+      end)
+    else
+      bytes
+    end
+  end
+
+  defp utf8(_, bytes), do: bytes
+
+  defp check(name, expected, catalog) do
+    base = "conf/" <> name
+
+    resolver = fn %{uri: uri} ->
+      case String.starts_with?(uri, "conf/") && Map.fetch(catalog, uri) do
+        {:ok, data} -> {:ok, data}
+        _ -> {:error, :missing}
+      end
+    end
+
+    with {:ok, p} <-
+           XSLT.compile(catalog[base <> ".xsl"], resolver: resolver, base_uri: base <> ".xsl"),
+         {:ok, result} <- XSLT.transform(catalog[base <> ".xml"], p) do
+      cond do
+        expected == result -> :pass
+        p.program.output["method"] in ["text", "html"] -> :serialization
+        true -> compare_xml(expected, result, p.program.output["method"])
+      end
+    else
+      {:error, [e | _]} -> "#{e.kind}:#{e.code}"
+    end
+  rescue
+    error ->
+      reraise RuntimeError, [message: "#{name}: #{Exception.message(error)}"], __STACKTRACE__
+  end
+
+  defp compare_xml(expected, result, method) do
+    with {:ok, a} <- XML.decode(expected),
+         {:ok, b} <- XML.decode(result) do
+      cond do
+        !method and is_nil(b.root.name.uri) and
+            String.downcase(b.root.name.local, :ascii) == "html" ->
+          :serialization
+
+        tree(a) == tree(b) ->
+          :pass
+
+        true ->
+          :different
+      end
+    else
+      _ -> :serialization
+    end
+  end
+
+  # Attribute order, redundant namespace declarations, prefix spelling
+  # and CDATA boundaries are serialization details for XML results.
+  defp tree(%Document{} = d), do: {d.prolog, tree(d.root), d.epilog}
+
+  defp tree(%Element{name: n, attributes: attrs, children: nodes}) do
+    values = Map.new(attrs, &{{&1.name.uri, &1.name.local}, &1.value})
+
+    children =
+      nodes
+      |> Enum.map(&tree/1)
+      |> Enum.chunk_by(&is_binary/1)
+      |> Enum.flat_map(fn
+        [s | _] = run when is_binary(s) -> [IO.iodata_to_binary(run)]
+        run -> run
+      end)
+
+    {n.uri, n.local, values, children}
+  end
+
+  defp tree(%CDATA{value: s}), do: s
+  defp tree(other), do: other
+end
+
+XSLTConformance.run(System.argv())

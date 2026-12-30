@@ -57,6 +57,13 @@ defmodule Formata.XML.XSLT.Compiler do
         Enum.reduce(nodes, program, &top_level(&1, scope, &2))
       end)
 
+    output = program.output
+
+    if output["method"] not in ["html", "text"] and
+         (output["version"] not in [nil, "1.0"] or output["indent"] == "yes" or
+            Map.has_key?(output, "doctype-public") or Map.has_key?(output, "doctype-system")),
+       do: unsupported("XML output requires unindented XML 1.0 without a doctype")
+
     %{
       program
       | globals: order(program.globals),
@@ -103,16 +110,20 @@ defmodule Formata.XML.XSLT.Compiler do
   end
 
   defp top_level(%{tag: "output"} = node, _, p) do
-    allow(node, ~w(method version encoding omit-xml-declaration standalone indent))
+    allow(
+      node,
+      ~w(method version encoding omit-xml-declaration standalone indent media-type doctype-public doctype-system)
+    )
+
     empty(node)
     a = node.attrs
 
-    unless a["method"] in [nil, "xml"] and a["version"] in [nil, "1.0"] and
-             String.upcase(a["encoding"] || "UTF-8", :ascii) == "UTF-8" and
-             a["indent"] in [nil, "no"],
-           do: unsupported("only unindented XML 1.0 UTF-8 output is supported")
+    unless a["method"] in [nil, "xml", "html", "text"] and
+             a["version"] in [nil, "1.0", "4.0", "4.01", "5.0"] and
+             String.upcase(a["encoding"] || "UTF-8", :ascii) == "UTF-8",
+           do: unsupported("expected XML, HTML or text in UTF-8")
 
-    for k <- ["standalone", "omit-xml-declaration"],
+    for k <- ["standalone", "omit-xml-declaration", "indent"],
         a[k] not in [nil, "yes", "no"],
         do: invalid("expected yes or no for #{k}")
 

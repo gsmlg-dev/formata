@@ -57,7 +57,7 @@ defmodule Formata.XML.XSLT.Runtime do
       Enum.reduce(program.globals, state, fn {key, _, _}, s -> elem(global(key, ctx, s), 1) end)
 
     state = dispatch(%{ctx | variables: state.globals}, %{}, state)
-    Result.document(state, program.output)
+    Result.children(state.frame)
   end
 
   defp global(key, ctx, state) do

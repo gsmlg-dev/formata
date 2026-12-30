@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-31
+
+### Added
+
+- Serialize UTF-8 HTML and text with `xsl:output`, including automatic HTML selection, void elements, boolean attributes and charset metadata. The document API retains its single-root contract.
+- Add transformation-local `generate-id()` and 497 additional libxslt comparisons.
+- Check 1,690 Apache Xalan fixtures offline. Track 325 remaining gaps by case and reason, including unsupported features and DTDs.
+
 ## [0.14.0] - 2026-12-31
 
 ### Added
