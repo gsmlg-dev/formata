@@ -56,6 +56,7 @@ defmodule Formata.MixProject do
         "docs/xsd-conformance.md",
         "docs/xslt.md",
         "docs/xml-streaming.md",
+        "docs/xml-inference.md",
         "docs/toml-correctness-review.md",
         "docs/yaml-correctness-review.md",
         "docs/release.md",
@@ -96,6 +97,7 @@ defmodule Formata.MixProject do
           Formata.Schema.Native,
           Formata.Schema.JSONSchema,
           Formata.Schema.XMLSchema,
+          Formata.Schema.XMLInference,
           Formata.NativeSchema,
           Formata.NativeSchema.Error,
           Formata.NativeSchema.Walker

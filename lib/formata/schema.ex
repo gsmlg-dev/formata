@@ -106,6 +106,14 @@ defmodule Formata.Schema do
   @spec json_schema(map | boolean, keyword) :: {:ok, t} | {:error, [Error.t(), ...]}
   def json_schema(document, opts \\ []), do: compile(:json_schema, document, opts)
 
+  @doc """
+  Infers an editable XSD 1.0 document from one or more XML samples.
+  See `Formata.Schema.XMLInference` for options and inference rules.
+  """
+  @spec infer_xml_schema(Formata.Schema.XMLInference.input(), keyword) ::
+          {:ok, Formata.XML.Document.t()} | {:error, Formata.Schema.XMLInference.errors()}
+  defdelegate infer_xml_schema(source, opts \\ []), to: Formata.Schema.XMLInference, as: :infer
+
   @doc "Shortcut for `compile(:xml_schema, document, opts)`."
   @spec xml_schema(Formata.Schema.XMLSchema.input(), keyword) ::
           {:ok, t} | {:error, [Error.t(), ...]}

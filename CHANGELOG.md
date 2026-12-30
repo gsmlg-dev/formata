@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-31
+
+### Added
+
+- Infer an editable XML Schema 1.0 document from one or more XML trees or binaries with `Formata.Schema.infer_xml_schema/2`.
+- Generate UTF-8 XSD or compile a validator with `Formata.Schema.XMLInference`. Inference checks every sample and bounds input size, declaration count and output bytes.
+- Handle optional and repeated children, sibling order, attributes, mixed content, nils and scalar types. Review the broader choice model used for conflicting repetitions. Foreign application namespaces and `xsi:type` remain unsupported.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added

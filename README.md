@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.17.0"}
+    {:formata, "~> 0.18.0"}
   ]
 end
 ```
@@ -276,6 +276,24 @@ For a locationless import of the XML namespace, your resolver can supply
 `Formata.Schema.XMLSchema.xml_namespace_schema/0`. XSD 1.1 assertions
 remain unsupported. The [W3C regression profiles](docs/xsd-conformance.md)
 cover both the June 2007 suite and revised XSD 1.0 verdicts.
+
+### Infer XML Schema from samples
+
+Pass XML trees or binaries with the same root name to `Formata.Schema.infer_xml_schema/2`
+for an editable XSD document. `Formata.Schema.XMLInference.generate/2` returns
+XSD bytes and `Formata.Schema.XMLInference.compile/2` returns a validator.
+
+```elixir
+iex> {:ok, doc} = Formata.XML.decode("<r><qty>3</qty></r>")
+iex> {:ok, xsd} = Formata.Schema.infer_xml_schema([doc, "<r><qty>7</qty><note>ok</note></r>"])
+iex> {:ok, schema} = Formata.Schema.xml_schema(xsd)
+iex> Formata.validate("<r><qty>4</qty></r>", schema)
+:ok
+```
+
+The inferred schema is checked against every input. Review it before enforcing
+a contract, especially for optional fields and interleaved children. See
+[XML Schema inference](docs/xml-inference.md) for namespace and type rules.
 
 ## Pure validation versus casting
 

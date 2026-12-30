@@ -24,6 +24,7 @@ no processes or global caches.
 | `Formata.Schema` | `compile/3`, `check/3`, compiled-schema struct |
 | `Formata.Schema.Native` | `Formata.NativeSchema` adapter, pure-validation preflight, casting |
 | `Formata.Schema.JSONSchema` | `Formata.JSONSchema` adapter |
+| `Formata.Schema.XMLInference` | Infer XSD documents from XML samples |
 | `Formata.Schema.XMLSchema` | Native XSD 1.0 subset compiler and XML tree validator |
 | `Formata.JSON` | Application/Phoenix/Plug JSON (strict decode, exact float callbacks, ordered objects, `JSON.Encoder`, pretty output) |
 | `Formata.ImageInfo` | Detect image formats and read MIME types, variants, and dimensions from binaries |
@@ -238,6 +239,14 @@ Exhausting a limit returns `:limit_exceeded`, including inside a union.
 Run `mix test test/formata/schema/xml_schema` for the local conformance
 fixtures, datatype checks and pattern tests. The optional
 [W3C regression checks](xsd-conformance.md) run offline from a pinned archive.
+
+### XML Schema inference
+
+[XML inference](xml-inference.md) merges expanded names at the same path.
+It computes an ordering from sibling precedence, emits named types as XML
+nodes, compiles the result with the native XSD compiler and revalidates
+each sample. Inconsistent sibling order can require a less restrictive
+model. Only the root namespace and unqualified application names are supported.
 
 ### Codecs
 
