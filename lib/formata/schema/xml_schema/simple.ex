@@ -9,6 +9,9 @@ defmodule Formata.Schema.XMLSchema.Simple do
   defstruct kind: :simple,
             depth: 0,
             name: nil,
+            identity: nil,
+            ancestors: nil,
+            final: [],
             family: nil,
             whitespace: :collapse,
             facets: %{},
@@ -19,7 +22,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   @type t :: %__MODULE__{}
   @type failure :: {:error, atom, String.t()}
-  @strings ~w(string normalizedString token language Name NCName NMTOKEN)
+  @strings ~w(string normalizedString token language Name NCName NMTOKEN ID IDREF)
   @calendar ~w(duration date time dateTime gYear gMonth gDay gYearMonth gMonthDay)
   @lengths ~w(length minLength maxLength)
   @digits ~w(totalDigits fractionDigits)
@@ -33,10 +36,10 @@ defmodule Formata.Schema.XMLSchema.Simple do
   @max_items 65_536
 
   @spec builtin(binary) :: {:ok, t} | :error
-  def builtin("NMTOKENS") do
-    {:ok, item} = builtin("NMTOKEN")
+  def builtin(name) when name in ["NMTOKENS", "IDREFS"] do
+    {:ok, item} = builtin(String.trim_trailing(name, "S"))
     {:ok, list} = list(item)
-    {:ok, %{list | name: "NMTOKENS", facets: %{"minLength" => 1}}}
+    {:ok, %{list | name: name, facets: %{"minLength" => 1}}}
   end
 
   def builtin(name) do
@@ -346,6 +349,11 @@ defmodule Formata.Schema.XMLSchema.Simple do
   defp lexical(%{name: "Name"}, s), do: valid(s, Names.valid_name?(s))
   defp lexical(%{name: "NCName"}, s), do: valid(s, Names.valid_ncname?(s))
   defp lexical(%{name: "NMTOKEN"}, s), do: valid(s, Names.token?(s))
+
+  # Keep the selected union member's identity semantics until document
+  # validation. A failed union arm must never publish a binding.
+  defp lexical(%{name: "ID"}, s), do: valid({:id, s}, Names.valid_ncname?(s))
+  defp lexical(%{name: "IDREF"}, s), do: valid({:idref, s}, Names.valid_ncname?(s))
 
   defp lexical(%{name: "anyURI"}, s) do
     if byte_size(s) > 65_536, do: fail(:limit_exceeded, "XSD anyURI exceeds 65536 bytes")

@@ -1,27 +1,59 @@
 defmodule Formata.Schema.XMLSchema.Model do
   @moduledoc false
 
-  alias Formata.Schema.XMLSchema.Node
+  alias Formata.Schema.XMLSchema.{Node, Wildcard}
 
   @xsd "http://www.w3.org/2001/XMLSchema"
 
-  # First sets map expanded names to the schema position that can consume
-  # them. Separate occurrences of one declaration share its position.
+  # Index exact and finite-wildcard positions by namespace, then by local
+  # name. Broad wildcards (##any or ##other) stay symbolic. At most one can
+  # occur in a deterministic first set because any two overlap.
+  @empty {%{}, %{}}
+
   def leaf(decl, min, max) do
-    first = if max == 0, do: %{}, else: %{decl.name => decl.path}
+    wildcard? = match?(%{kind: :wildcard}, decl)
 
     %{
-      kind: :element,
+      kind: if(wildcard?, do: :wildcard, else: :element),
       decl: decl,
-      first: first,
+      first: first(decl, max, decl.path),
       min: min,
+      declared_min: min,
       max: max,
       nullable: min == 0,
       path: decl.path,
-      size: 1,
+      size: if(wildcard?, do: Wildcard.size(decl), else: 1),
       variable: min != max,
       splits: false
     }
+  end
+
+  defp first(_, 0, _), do: @empty
+
+  defp first(%{kind: :wildcard, namespace: %MapSet{} = names}, _, pos),
+    do: {Map.new(names, &{&1, %{wildcard: pos}}), %{}}
+
+  defp first(%{kind: :wildcard, namespace: constraint}, _, pos),
+    do: {%{}, %{constraint => pos}}
+
+  defp first(%{name: {ns, local}}, _, pos), do: {%{ns => %{local => pos}}, %{}}
+
+  # References to one named group share the original declarations and error
+  # paths, but each expanded particle needs a distinct position for UPA.
+  def reference(model, min, max, node) do
+    {members, _} = positions(model.members, node.path, 0)
+    group(model.kind, members, min, max, node)
+  end
+
+  defp positions(members, path, count) do
+    Enum.map_reduce(members, count, fn
+      %{decl: decl} = p, i ->
+        {%{p | first: first(decl, p.max, {:ref, path, i})}, i + 1}
+
+      p, i ->
+        {inner, i} = positions(p.members, path, i)
+        {group(p.kind, inner, p.declared_min, p.max, p), i}
+    end)
   end
 
   def group(tag, members, min, max, node) do
@@ -31,12 +63,12 @@ defmodule Formata.Schema.XMLSchema.Model do
 
     {first, nullable} =
       if tag == "sequence" do
-        Enum.reduce_while(members, {%{}, true}, fn p, {acc, _} ->
+        Enum.reduce_while(members, {@empty, true}, fn p, {acc, _} ->
           entry = {merge(acc, p.first, node), p.nullable}
           if p.nullable, do: {:cont, entry}, else: {:halt, entry}
         end)
       else
-        first = Enum.reduce(members, %{}, &merge(&2, &1.first, node))
+        first = Enum.reduce(members, @empty, &merge(&2, &1.first, node))
 
         empty =
           if tag == "choice",
@@ -48,6 +80,7 @@ defmodule Formata.Schema.XMLSchema.Model do
 
     # Nullable repetitions can be padded by empty matches to satisfy their
     # minimum. Count only repetitions that actually consume input.
+    declared_min = min
     min = if nullable, do: 0, else: min
     variable = Enum.any?(members, & &1.variable)
     splits = Enum.any?(members, & &1.splits) or ((max == :unbounded or max > 1) and variable)
@@ -55,12 +88,13 @@ defmodule Formata.Schema.XMLSchema.Model do
     %{
       kind: tag,
       members: members,
+      declared_min: declared_min,
       min: min,
       max: max,
       variable: variable or min != max,
       splits: splits,
       nullable: min == 0,
-      first: if(max == 0, do: %{}, else: first),
+      first: if(max == 0, do: @empty, else: first),
       size: Enum.reduce(members, 1, &(&1.size + &2)),
       path: node.path
     }
@@ -80,8 +114,10 @@ defmodule Formata.Schema.XMLSchema.Model do
 
   def check(p, registry, node) do
     consistent(p, registry, %{}, node)
-    follow(p, %{})
+    follow(p, @empty)
   end
+
+  defp consistent(%{kind: :wildcard}, _, seen, _), do: seen
 
   defp consistent(%{kind: :element, decl: decl}, registry, seen, node) do
     type =
@@ -90,8 +126,13 @@ defmodule Formata.Schema.XMLSchema.Model do
           global = Map.fetch!(registry, {:element, decl.name})
 
           case global.attrs["type"] do
-            nil -> if Node.children(global) == [], do: {@xsd, "anyType"}, else: global.path
-            name -> Node.qname(global, name)
+            nil ->
+              if Enum.any?(Node.children(global), &(&1.tag in ["simpleType", "complexType"])),
+                do: global.path,
+                else: {@xsd, "anyType"}
+
+            name ->
+              Node.qname(global, name)
           end
 
         %{identity: key} ->
@@ -124,10 +165,7 @@ defmodule Formata.Schema.XMLSchema.Model do
     # set than earlier runs. An optional member must be safe in both.
     next =
       if p.max == :unbounded or p.max > 1 do
-        Map.merge(after_set, p.first, fn
-          _, pos, pos -> pos
-          _, _, _ -> :multiple_positions
-        end)
+        merge(after_set, p.first, nil)
       else
         after_set
       end
@@ -147,15 +185,54 @@ defmodule Formata.Schema.XMLSchema.Model do
     end
   end
 
-  defp merge(a, b, node) do
-    Map.merge(a, b, fn
-      _, pos, pos ->
-        pos
+  # A nil node joins possible successors of different repetitions. Keep
+  # all positions but defer checking until an optional particle meets them.
+  defp merge({a, broad_a}, {b, broad_b}, node) do
+    if node do
+      check_overlap(broad_a, b, node)
+      check_overlap(broad_b, a, node)
 
-      name, _, _ ->
-        Node.fail(node, :ambiguous_content, "ambiguous XSD content model", %{name: name})
+      if broad_a != %{} and broad_b != %{} and broad_a != broad_b,
+        do: ambiguous(node, :wildcard)
+    end
+
+    buckets =
+      Map.merge(a, b, fn ns, left, right ->
+        bucket = merge_positions(left, right, ns, node)
+
+        if node && map_size(bucket) > 1 && Map.has_key?(bucket, :wildcard),
+          do: ambiguous(node, {ns, :wildcard})
+
+        bucket
+      end)
+
+    {buckets, merge_positions(broad_a, broad_b, :wildcard, node)}
+  end
+
+  defp merge_positions(a, b, ns, node) do
+    Map.merge(a, b, fn
+      _, pos, pos -> pos
+      _, _, _ when is_nil(node) -> :multiple_positions
+      name, _, _ -> ambiguous(node, {ns, name})
     end)
   end
+
+  defp check_overlap(broad, buckets, node) when map_size(broad) > 0 do
+    Enum.each(buckets, fn {ns, _} ->
+      if broad?(broad, ns), do: ambiguous(node, {ns, :wildcard})
+    end)
+  end
+
+  defp check_overlap(_, _, _), do: :ok
+
+  defp broad?(broad, ns) do
+    Map.has_key?(broad, :any) or
+      (ns != nil and map_size(broad) > 0 and
+         (map_size(broad) > 1 or not Map.has_key?(broad, {:other, ns})))
+  end
+
+  defp ambiguous(node, name),
+    do: Node.fail(node, :ambiguous_content, "ambiguous XSD content model", %{name: name})
 
   def match(nil, [], remaining), do: {[], remaining}
   def match(nil, [item | _], _), do: unexpected(item, nil)
@@ -189,7 +266,7 @@ defmodule Formata.Schema.XMLSchema.Model do
     end
   end
 
-  defp once(%{kind: :element, decl: decl}, [item | tail], matched, remaining),
+  defp once(%{decl: decl}, [item | tail], matched, remaining),
     do: {tail, [{decl, item} | matched], remaining}
 
   defp once(%{kind: "sequence", members: members}, input, matched, remaining) do
@@ -264,7 +341,7 @@ defmodule Formata.Schema.XMLSchema.Model do
     end
   end
 
-  defp step(%{kind: :element, decl: decl} = p, states, remaining) do
+  defp step(%{decl: decl} = p, states, remaining) do
     next =
       for {i, {[item | tail] = input, matched}} <- states,
           starts?(p, input),
@@ -291,7 +368,11 @@ defmodule Formata.Schema.XMLSchema.Model do
   end
 
   defp starts?(_, []), do: false
-  defp starts?(p, [{key, _, _} | _]), do: Map.has_key?(p.first, key)
+
+  defp starts?(%{first: {buckets, broad}}, [{{ns, local}, _, _} | _]) do
+    bucket = Map.get(buckets, ns, %{})
+    Map.has_key?(bucket, local) or Map.has_key?(bucket, :wildcard) or broad?(broad, ns)
+  end
 
   defp charge(n, p, amount \\ 1)
   defp charge(n, _, amount) when n >= amount, do: n - amount
@@ -309,6 +390,16 @@ defmodule Formata.Schema.XMLSchema.Model do
         [{_, _, i} | _] -> i
       end
 
-    throw({:model_error, :missing_element, i, p, %{expected: Map.keys(p.first) |> Enum.take(16)}})
+    {buckets, broad} = p.first
+
+    expected =
+      buckets
+      |> Stream.flat_map(fn {ns, entries} ->
+        Stream.map(entries, fn {key, _} -> {ns, key} end)
+      end)
+      |> Stream.concat(Map.keys(broad))
+      |> Enum.take(16)
+
+    throw({:model_error, :missing_element, i, p, %{expected: expected}})
   end
 end

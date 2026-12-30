@@ -1,39 +1,36 @@
 defmodule Formata.Schema.XMLSchema.Compiler do
   @moduledoc false
 
-  alias Formata.Schema.XMLSchema.{Model, Names, Node, Simple}
-  alias Formata.XML.Element
+  alias Formata.Schema.XMLSchema.{
+    Derivation,
+    Documents,
+    Identity,
+    IDs,
+    Model,
+    Node,
+    Simple,
+    Wildcard
+  }
 
   @xsd "http://www.w3.org/2001/XMLSchema"
-  @xsi "http://www.w3.org/2001/XMLSchema-instance"
   @forms ["qualified", "unqualified"]
   @groups ~w(sequence choice all)
   @occurs ~w(minOccurs maxOccurs)
   @types ~w(simpleType complexType)
   @facets ~w(length minLength maxLength pattern enumeration whiteSpace maxInclusive maxExclusive minInclusive minExclusive totalDigits fractionDigits)
 
-  def compile(root, limits) do
-    schema = Node.read(root)
-    if schema.tag != "schema", do: invalid(schema, "expected an xs:schema root")
-    Node.allow(schema, ~w(targetNamespace elementFormDefault attributeFormDefault version))
-    target = schema.attrs["targetNamespace"]
-
-    if target && (target in ["", @xsd, @xsi] or String.contains?(target, [" ", "\t", "\n", "\r"])),
-      do: invalid(schema, "invalid or reserved target namespace")
-
-    ids(root, MapSet.new(), [])
-    items = Node.children(schema)
-    registry = Enum.reduce(items, %{}, &register(&1, &2, target))
+  def compile(root, size, limits, read) do
+    items = Documents.collect(root, size, limits, read)
+    registry = Enum.reduce(items, %{}, &register(&1, &2, &1.context.target))
 
     env = %{
-      target: target,
+      identities: %{},
+      restrictions: [],
       registry: registry,
       cache: %{},
       visiting: MapSet.new(),
       nesting: 0,
       dependency_depth: 0,
-      element_form: Node.option(schema, "elementFormDefault", @forms, "unqualified"),
-      attribute_form: Node.option(schema, "attributeFormDefault", @forms, "unqualified"),
       limits: limits,
       pending: [],
       remaining: limits.max_components
@@ -43,50 +40,22 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     # follows dependencies, while element recursion stays as a symbolic link.
     env =
       Enum.reduce(items, env, fn
-        %{tag: "annotation"}, env -> env
-        node, env -> elem(lookup(key(node, target), node, env), 1)
+        node, env -> elem(lookup(key(node, node.context.target), node, env), 1)
       end)
 
     Enum.each(env.pending, fn decl -> check_constraint(decl, env.cache) end)
-    {:ok, env.cache}
+    Identity.check(env.identities)
+
+    Enum.each(env.restrictions, fn {node, type, base} ->
+      Derivation.check(node, type, base, env.cache)
+    end)
+
+    cache =
+      if map_size(env.identities) == 0, do: env.cache, else: Map.put(env.cache, :identities, true)
+
+    {:ok, cache}
   catch
     {:xsd_failure, error} -> {:error, [error]}
-  end
-
-  defp ids(element, seen, path) do
-    seen =
-      if element.name.uri == @xsd do
-        Enum.reduce(element.attributes, seen, fn
-          %{name: %{uri: nil, local: "id"}, value: value}, acc ->
-            id = Node.trim(value)
-
-            if not Names.valid_ncname?(id) or MapSet.member?(acc, id),
-              do: invalid(%{path: path}, "invalid or duplicate schema id")
-
-            MapSet.put(acc, id)
-
-          _, acc ->
-            acc
-        end)
-      else
-        seen
-      end
-
-    if element.name.local in ["documentation", "appinfo"] do
-      seen
-    else
-      element.children
-      |> Enum.with_index()
-      |> Enum.reduce(seen, fn
-        {%Element{} = child, i}, acc -> ids(child, acc, path ++ [:children, i])
-        _, acc -> acc
-      end)
-    end
-  end
-
-  defp register(%{tag: "annotation"} = node, entries, _) do
-    Node.annotation(node)
-    entries
   end
 
   defp register(node, entries, target) do
@@ -104,6 +73,8 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         name when name in @types -> :type
         "element" -> :element
         "attribute" -> :attribute
+        "attributeGroup" -> :attribute_group
+        "group" -> :group
         _ -> Node.unsupported(node)
       end
 
@@ -134,6 +105,8 @@ defmodule Formata.Schema.XMLSchema.Compiler do
             {:type, _} -> type(definition, env, true)
             {:element, _} -> element(definition, env, true)
             {:attribute, _} -> attribute(definition, env, true)
+            {:attribute_group, _} -> dependency(definition, env, &attribute_group/2)
+            {:group, _} -> dependency(definition, env, &named_group/2)
           end
 
         {value, %{env | visiting: visiting, cache: Map.put(env.cache, key, value)}}
@@ -175,20 +148,45 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {type, env}
   end
 
-  defp type(node, env, global?) do
-    keys = if global?, do: ["name"], else: []
-    # Check the recursion bound before following dependencies. Retain the
-    # computed height too, so changing declaration order or reusing a
-    # previously compiled base cannot bypass the same depth limit.
+  # Charge type and group dependencies by height so a cached definition
+  # has the same cost as a forward reference. Bound descent before recursion.
+  defp dependency(node, env, build) do
     check_depth(env.nesting + 1, node, env)
-    outer = env.dependency_depth
     inner = %{env | nesting: env.nesting + 1, dependency_depth: 0}
-    {result, inner} = compile_type(node, keys, charge(inner, node))
+    {value, inner} = build.(node, inner)
     depth = inner.dependency_depth + 1
     check_depth(depth, node, env)
+    outer = %{inner | nesting: env.nesting, dependency_depth: max(env.dependency_depth, depth)}
+    {Map.put(value, :depth, depth), outer}
+  end
 
-    {%{result | depth: depth},
-     %{inner | nesting: env.nesting, dependency_depth: max(outer, depth)}}
+  defp type(node, env, global?) do
+    keys = if global?, do: ["name"], else: []
+    {result, env} = dependency(node, env, &compile_type(&1, keys, charge(&2, &1)))
+
+    identity =
+      if global?,
+        do: {node.context.target, Node.name(node)},
+        else: {:anonymous, node.context.target, node.path}
+
+    methods =
+      if result.kind == :simple, do: ~w(restriction list union), else: ~w(restriction extension)
+
+    final = Node.methods(node, "final", methods, node.context.final)
+
+    block =
+      if result.kind == :complex,
+        do: Node.methods(node, "block", methods, node.context.block),
+        else: []
+
+    result = Map.merge(result, %{identity: identity, final: final})
+
+    result =
+      if result.kind == :complex,
+        do: Map.merge(result, %{block: block, abstract: Node.boolean(node, "abstract")}),
+        else: result
+
+    {result, env}
   end
 
   defp check_depth(depth, node, env) do
@@ -202,11 +200,15 @@ defmodule Formata.Schema.XMLSchema.Compiler do
   defp compile_type(node, keys, env) do
     case node.tag do
       "simpleType" ->
-        Node.allow(node, keys)
+        Node.allow(node, if(keys == [], do: [], else: ["final" | keys]))
         simple_type(node, Node.children(node), env)
 
       "complexType" ->
-        Node.allow(node, ["mixed" | keys])
+        Node.allow(
+          node,
+          if(keys == [], do: ["mixed"], else: ~w(mixed abstract block final) ++ keys)
+        )
+
         complex_type(node, Node.children(node), env)
 
       _ ->
@@ -231,6 +233,47 @@ defmodule Formata.Schema.XMLSchema.Compiler do
           {base, children, env}
       end
 
+    restrict(node, base, facets, env)
+  end
+
+  defp simple_type(_, [%{tag: "list"} = node], env) do
+    Node.allow(node, ["itemType"])
+
+    {item, env} =
+      case {node.attrs["itemType"], Node.children(node)} do
+        {nil, [%{tag: "simpleType"} = child]} -> type(child, env, false)
+        {name, []} when is_binary(name) -> simple(node, name, env)
+        _ -> invalid(node, "xs:list requires one item type")
+      end
+
+    Derivation.permit!(item, "list", node)
+    {unwrap(node, Simple.list(item)), env}
+  end
+
+  defp simple_type(_, [%{tag: "union"} = node], env) do
+    Node.allow(node, ["memberTypes"])
+
+    members =
+      String.split(node.attrs["memberTypes"] || "", ~r/[\x20\t\r\n]+/, trim: true, parts: 257)
+
+    if length(members) > 256, do: Node.fail(node, :limit_exceeded, "too many union members")
+    {named, env} = Enum.map_reduce(members, env, &simple(node, &1, &2))
+
+    {local, env} =
+      Enum.map_reduce(Node.children(node), env, fn
+        %{tag: "simpleType"} = child, env -> type(child, env, false)
+        child, _env -> Node.unsupported(child)
+      end)
+
+    Enum.each(named ++ local, &Derivation.permit!(&1, "union", node))
+    {unwrap(node, Simple.union(named ++ local)), env}
+  end
+
+  defp simple_type(node, _, _), do: invalid(node, "expected a restriction, list or union")
+
+  defp restrict(node, base, facets, env) do
+    Derivation.permit!(base, "restriction", node)
+
     values =
       Enum.map(facets, fn facet ->
         if facet.tag not in @facets, do: Node.unsupported(facet)
@@ -251,49 +294,27 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         env
       end
 
-    {type, env}
+    {Derivation.derive(type, base, "restriction"), env}
   end
-
-  defp simple_type(_, [%{tag: "list"} = node], env) do
-    Node.allow(node, ["itemType"])
-
-    {item, env} =
-      case {node.attrs["itemType"], Node.children(node)} do
-        {nil, [%{tag: "simpleType"} = child]} -> type(child, env, false)
-        {name, []} when is_binary(name) -> simple(node, name, env)
-        _ -> invalid(node, "xs:list requires one item type")
-      end
-
-    {unwrap(node, Simple.list(item)), env}
-  end
-
-  defp simple_type(_, [%{tag: "union"} = node], env) do
-    Node.allow(node, ["memberTypes"])
-
-    members =
-      String.split(node.attrs["memberTypes"] || "", ~r/[\x20\t\r\n]+/, trim: true, parts: 257)
-
-    if length(members) > 256, do: Node.fail(node, :limit_exceeded, "too many union members")
-    {named, env} = Enum.map_reduce(members, env, &simple(node, &1, &2))
-
-    {local, env} =
-      Enum.map_reduce(Node.children(node), env, fn
-        %{tag: "simpleType"} = child, env -> type(child, env, false)
-        child, _env -> Node.unsupported(child)
-      end)
-
-    {unwrap(node, Simple.union(named ++ local)), env}
-  end
-
-  defp simple_type(node, _, _), do: invalid(node, "expected a restriction, list or union")
 
   defp element(node, env, global?) do
     keys = if global?, do: [], else: ["form" | @occurs]
-    Node.allow(node, ~w(name type default fixed nillable) ++ keys)
-    name = declared_name(node, env, :element, global?)
+
+    Node.allow(
+      node,
+      ~w(name type default fixed nillable block) ++
+        if(global?, do: ~w(abstract final), else: keys)
+    )
+
+    name = declared_name(node, :element, global?)
+
+    {content, ids} = Enum.split_while(Node.children(node), &(&1.tag in @types))
+    for child <- ids, child.tag not in ["key", "keyref", "unique"], do: Node.unsupported(child)
+    {constraints, registry, cost} = Identity.compile(ids, node.context.target, env.identities)
+    env = charge(%{env | identities: registry}, node, cost)
 
     {type, identity, env} =
-      case {node.attrs["type"], Node.children(node)} do
+      case {node.attrs["type"], content} do
         {nil, []} ->
           {%{kind: :any}, {@xsd, "anyType"}, env}
 
@@ -309,10 +330,16 @@ defmodule Formata.Schema.XMLSchema.Compiler do
           Node.unsupported(child)
       end
 
+    Node.methods(node, "final", ~w(extension restriction), node.context.final)
+
     decl = %{
       name: name,
       type: type,
       identity: identity,
+      constraints: constraints,
+      block:
+        Node.methods(node, "block", ~w(extension restriction substitution), node.context.block),
+      abstract: Node.boolean(node, "abstract"),
       nillable: Node.boolean(node, "nillable"),
       path: node.path,
       constraint: constraint(node)
@@ -322,9 +349,14 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {decl, charge(env, node)}
   end
 
-  defp declared_name(node, env, kind, global?) do
-    default = if kind == :element, do: env.element_form, else: env.attribute_form
-    ns = if global? or Node.option(node, "form", @forms, default) == "qualified", do: env.target
+  defp declared_name(node, kind, global?) do
+    default =
+      if kind == :element, do: node.context.element_form, else: node.context.attribute_form
+
+    ns =
+      if global? or Node.option(node, "form", @forms, default) == "qualified",
+        do: node.context.target
+
     {ns, Node.name(node)}
   end
 
@@ -347,7 +379,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         {%{decl | constraint: value || decl.constraint, path: node.path, use: use}, env}
       else
         Node.allow(node, ~w(name type fixed default) ++ local)
-        name = declared_name(node, env, :attribute, global?)
+        name = declared_name(node, :attribute, global?)
         if elem(name, 1) == "xmlns", do: invalid(node, "xmlns is reserved")
 
         {type, env} =
@@ -364,8 +396,9 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     if use != "optional" and match?({:default, _}, value),
       do: invalid(node, "only optional attributes may have defaults")
 
-    check_constraint(decl, env.cache)
-    {decl, charge(env, node)}
+    # Reuse typed defaults across instances and repeated element occurrences.
+    typed = check_constraint(decl, env.cache)
+    {Map.merge(decl, %{typed_constraint: typed, depth: decl.type.depth}), charge(env, node)}
   end
 
   defp same_fixed?({:fixed, a}, {:fixed, b}, type, node),
@@ -382,10 +415,13 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     end
   end
 
-  defp check_constraint(%{constraint: nil}, _), do: :ok
+  defp check_constraint(%{constraint: nil}, _), do: nil
 
   defp check_constraint(%{constraint: {_, value}} = decl, cache) do
-    case resolve(decl.type, cache) do
+    type = resolve(decl.type, cache)
+    if IDs.id?(type), do: invalid(decl, "ID values cannot be fixed or defaulted")
+
+    case type do
       %{kind: :simple} = type ->
         unwrap(decl, Simple.parse(type, value))
 
@@ -412,78 +448,146 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     if simple? and Map.has_key?(node.attrs, "mixed"),
       do: invalid(node, "mixed is invalid on simple content")
 
-    ext =
+    step =
       case Node.children(content) do
-        [%{tag: "extension"} = child] -> child
+        [%{tag: name} = child] when name in ["extension", "restriction"] -> child
         [child | _] -> Node.unsupported(child)
-        _ -> invalid(content, "missing extension")
+        _ -> invalid(content, "missing type derivation")
       end
 
-    Node.allow(ext, ["base"])
-    base_key = Node.qname(ext, Node.get!(ext, "base"))
-    {base, env} = lookup({:type, base_key}, ext, env)
-    children = Node.children(ext)
+    Node.allow(step, ["base"])
+    key = Node.qname(step, Node.get!(step, "base"))
+    {base, env} = lookup({:type, key}, step, env)
+    Derivation.permit!(base, step.tag, step)
+    children = Node.children(step)
 
-    if simple? and Enum.any?(children, &(&1.tag in @groups)),
-      do: invalid(ext, "simple content cannot have a particle")
+    {text, children, env} =
+      if simple?, do: simple_content(step, base, children, env), else: {nil, children, env}
 
-    {model, attrs, env} = parts(ext, children, env)
+    {model, attrs, wildcard, env} = parts(step, children, env, not simple?)
 
-    {text, combined, inherited} =
-      case {simple?, base} do
-        {true, %{kind: :simple}} ->
-          {base, nil, %{}}
+    {model, attrs, wildcard, mixed} =
+      case step.tag do
+        "extension" ->
+          extend(step, base, model, attrs, wildcard, mixed, simple?)
 
-        {true, %{kind: :complex, simple: type}} when not is_nil(type) ->
-          {type, nil, base.attrs}
+        "restriction" ->
+          if base.kind == :simple or (not simple? and Map.get(base, :simple) != nil),
+            do: invalid(step, "restriction has an incompatible base")
 
-        {false, %{kind: :complex, simple: nil}} ->
-          if base.mixed != mixed and base.model != nil and model != nil,
-            do: invalid(node, "extension changes content kind")
-
-          {nil, Model.combine(base.model, model, node), base.attrs}
-
-        _ ->
-          invalid(ext, "extension has an incompatible base")
+          inherited = Map.get(base, :attrs, %{})
+          {model, Map.merge(inherited, attrs), wildcard, mixed}
       end
 
-    if Enum.any?(attrs, fn {k, _} -> Map.has_key?(inherited, k) end),
-      do: invalid(ext, "extension redefines an attribute")
+    {result, env} = complex(node, model, attrs, wildcard, mixed, text, env)
+    result = Derivation.derive(result, base, step.tag)
 
-    mixed = if not simple? and model == nil, do: base.mixed, else: mixed
-    merged = Map.merge(inherited, attrs)
-    complex(node, combined, merged, mixed, text, base_key, env)
+    if step.tag == "restriction" do
+      {result, %{env | restrictions: [{step, result, base} | env.restrictions]}}
+    else
+      {result, env}
+    end
   end
 
   defp complex_type(node, children, env) do
-    {model, attrs, env} = parts(node, children, env)
-    complex(node, model, attrs, Node.boolean(node, "mixed"), nil, nil, env)
+    {model, attrs, wildcard, env} = parts(node, children, env, true)
+    complex(node, model, attrs, wildcard, Node.boolean(node, "mixed"), nil, env)
   end
 
-  defp complex(node, model, attrs, mixed, text, base, env) do
+  defp simple_content(%{tag: "extension"} = node, base, children, env) do
+    case base do
+      %{kind: :simple} -> {base, children, env}
+      %{simple: type} when not is_nil(type) -> {type, children, env}
+      _ -> invalid(node, "simple content requires a simple base or simple content")
+    end
+  end
+
+  defp simple_content(node, base, children, env) do
+    inherited = Map.get(base, :simple)
+
+    {simple, rest, env} =
+      case children do
+        [%{tag: "simpleType"} = inline | rest] ->
+          {t, env} = type(inline, env, false)
+
+          unless (inherited && Derivation.compatible?(t, inherited, [])) ||
+                   match?(%{mixed: true, model: %{nullable: true}}, base) || base.kind == :any,
+                 do: invalid(inline, "simple type does not restrict the base content")
+
+          {t, rest, env}
+
+        _ when not is_nil(inherited) ->
+          {inherited, children, env}
+
+        _ ->
+          invalid(node, "simple content restriction requires a complex base with simple content")
+      end
+
+    {facets, attrs} = Enum.split_while(rest, &(&1.tag in @facets))
+    {simple, env} = if facets == [], do: {simple, env}, else: restrict(node, simple, facets, env)
+    {simple, attrs, env}
+  end
+
+  defp extend(node, base, model, attrs, wildcard, mixed, simple?) do
+    inherited = Map.reject(Map.get(base, :attrs, %{}), fn {_, a} -> a.use == "prohibited" end)
+
+    if Enum.any?(attrs, fn {k, _} -> Map.has_key?(inherited, k) end),
+      do: invalid(node, "extension redefines an attribute")
+
+    attrs = Map.merge(inherited, attrs)
+
+    case {simple?, base} do
+      {true, _} ->
+        {nil, attrs, Wildcard.union(Map.get(base, :wildcard), wildcard, node), false}
+
+      {false, %{kind: :complex, simple: nil}} ->
+        if base.mixed != mixed and base.model != nil and (model != nil or mixed),
+          do: invalid(node, "extension changes content kind")
+
+        mixed = if model == nil, do: base.mixed, else: mixed
+
+        {Model.combine(base.model, model, node), attrs,
+         Wildcard.union(base.wildcard, wildcard, node), mixed}
+
+      {false, %{kind: :any}} when is_nil(model) ->
+        any = %{kind: :wildcard, namespace: :any, process: :lax, path: node.path}
+
+        {Model.group("sequence", [Model.leaf(any, 0, :unbounded)], 1, 1, node), attrs,
+         Wildcard.union(any, wildcard, node), true}
+
+      _ ->
+        invalid(node, "extension has an incompatible base")
+    end
+  end
+
+  defp complex(node, model, attrs, wildcard, mixed, text, env) do
     model = if mixed and is_nil(model), do: Model.group("sequence", [], 1, 1, node), else: model
-    cost = map_size(attrs) + if(model, do: model.size, else: 0)
+    cost = map_size(attrs) + Wildcard.size(wildcard) + if(model, do: model.size, else: 0)
     env = charge(env, node, cost)
+    id_count = Enum.count(attrs, fn {_, a} -> a.use != "prohibited" and IDs.id?(a.type) end)
+    if id_count > 1, do: invalid(node, "only one ID attribute is allowed")
     Model.check(model, env.registry, node)
 
     {%{
        kind: :complex,
        model: model,
        attrs: attrs,
+       has_id: id_count == 1,
+       wildcard: wildcard,
        mixed: mixed,
        simple: text,
-       base: base,
+       ancestors: [{{@xsd, "anyType"}, "restriction"}],
        depth: 0
      }, env}
   end
 
-  defp parts(_node, children, env) do
+  defp parts(node, children, env, allow_model) do
     {model, rest, env} =
       case children do
-        [%{tag: tag} = group | rest] when tag in @groups ->
-          {model, env} = group(group, env)
-          # An absent or empty top-level particle gives empty content.
-          # Whitespace is significant in an empty complex type.
+        [%{tag: tag} = child | rest] when allow_model and (tag in @groups or tag == "group") ->
+          {model, env} =
+            if tag == "group", do: group_ref(child, env, false), else: group(child, env)
+
           empty = model.max == 0 or (model.members == [] and model.nullable)
           {if(empty, do: nil, else: model), rest, env}
 
@@ -491,18 +595,75 @@ defmodule Formata.Schema.XMLSchema.Compiler do
           {nil, children, env}
       end
 
-    {attrs, env} =
-      Enum.reduce(rest, {%{}, env}, fn
-        %{tag: "attribute"} = child, {attrs, env} ->
-          {attr, env} = attribute(child, env, false)
-          if Map.has_key?(attrs, attr.name), do: invalid(child, "duplicate attribute declaration")
-          {Map.put(attrs, attr.name, attr), env}
+    {attrs, wildcard, env} = attributes(node, rest, env)
+    {model, attrs, wildcard, env}
+  end
 
-        child, _ ->
-          Node.unsupported(child)
-      end)
+  defp attributes(node, children, env) do
+    {items, tail} = Enum.split_while(children, &(&1.tag in ["attribute", "attributeGroup"]))
 
-    {model, attrs, env}
+    local =
+      case tail do
+        [] -> nil
+        [%{tag: "anyAttribute"} = any] -> Wildcard.compile(any, node.context.target)
+        [child | _] -> Node.unsupported(child)
+      end
+
+    Enum.reduce(items, {%{}, local, env}, fn
+      %{tag: "attribute"} = child, {attrs, wildcard, env} ->
+        {attr, env} = attribute(child, env, false)
+        if Map.has_key?(attrs, attr.name), do: invalid(child, "duplicate attribute declaration")
+        {Map.put(attrs, attr.name, attr), wildcard, env}
+
+      child, {attrs, wildcard, env} ->
+        Node.allow(child, ["ref"])
+        Node.empty(child)
+        name = Node.qname(child, Node.get!(child, "ref"))
+        {group, env} = lookup({:attribute_group, name}, child, env)
+        env = charge(env, child, map_size(group.attrs) + Wildcard.size(group.wildcard) + 1)
+
+        attrs =
+          Map.merge(attrs, group.attrs, fn _, _, _ ->
+            invalid(child, "duplicate attribute declaration")
+          end)
+
+        {attrs, Wildcard.intersect(wildcard, group.wildcard, child), env}
+    end)
+  end
+
+  defp attribute_group(node, env) do
+    Node.allow(node, ["name"])
+    {attrs, wildcard, env} = attributes(node, Node.children(node), charge(env, node))
+    {%{attrs: attrs, wildcard: wildcard}, env}
+  end
+
+  defp named_group(node, env) do
+    Node.allow(node, ["name"])
+
+    case Node.children(node) do
+      [%{tag: tag} = content] when tag in @groups ->
+        Node.allow(content, [])
+        {model, env} = group(content, env)
+        Model.check(model, env.registry, node)
+        {model, charge(env, node, model.size)}
+
+      _ ->
+        invalid(node, "expected a model group")
+    end
+  end
+
+  defp group_ref(node, env, nested?) do
+    Node.allow(node, ["ref" | @occurs])
+    Node.empty(node)
+    {min, max} = bounds(node)
+    name = Node.qname(node, Node.get!(node, "ref"))
+    {model, env} = lookup({:group, name}, node, env)
+
+    if model.kind == "all" and (nested? or max != 1),
+      do: invalid(node, "invalid xs:all group reference")
+
+    env = charge(env, node, model.size)
+    {Model.reference(model, min, max, node), env}
   end
 
   defp group(node, env) do
@@ -513,6 +674,13 @@ defmodule Formata.Schema.XMLSchema.Compiler do
 
     {members, env} =
       Enum.map_reduce(Node.children(node), env, fn
+        %{tag: "group"} = child, env when not all? ->
+          group_ref(child, env, true)
+
+        %{tag: "any"} = child, env when not all? ->
+          {lo, hi} = bounds(child)
+          {Model.leaf(Wildcard.compile(child, child.context.target), lo, hi), env}
+
         %{tag: "element"} = child, env ->
           {lo, hi} = bounds(child)
           if all? and hi not in [0, 1], do: invalid(child, "xs:all elements cannot repeat")

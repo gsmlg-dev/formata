@@ -151,17 +151,30 @@ to imported definitions. The old fork conversion entry points remain private.
 ### XML Schema
 
 `Formata.Schema.compile(:xml_schema, source, opts)` builds an immutable
-`:xsd_1_0` schema from a single XML document. The compiler registers global
-elements, attributes, and types by expanded name before resolving references.
-It checks even unused declarations. Recursive element references retain
-symbolic links, while cycles in type derivation fail compilation. Includes,
-imports, and remote schema loading are unsupported.
+`:xsd_1_0` schema. A caller-supplied resolver provides includes and imports
+during compilation. The compiler caches the source by URI or, for an
+import without a location, by namespace. Each effective namespace gets its
+own set of declarations. This allows one schema without a target namespace
+to be included in multiple namespaces. Cyclic includes terminate because
+the compiler marks each pair before visiting its dependencies.
 
-Complex types use `sequence`, `choice`, and `all` with occurrence bounds.
-The compiler checks for ambiguous element matches and stores repetition
-counts without expanding them into copies of a model. Validation checks
-attributes and children against declarations, including mixed content,
-extensions, `xsi:nil`, and a subset of `xsi:type`.
+The compiler registers elements, attributes, groups and types by expanded
+name before resolving references. It checks unused declarations and keeps
+recursive elements as symbolic links. Cycles in group references or type
+derivation fail compilation. The validator checks the actual type against
+the declared type, its derivation chain and blocked methods.
+
+Complex types use `sequence`, `choice` and `all` with occurrence bounds.
+The compiler checks for ambiguity between element and wildcard positions
+and stores repetition bounds without expanding them. Namespace wildcards
+use symbolic sets. A restriction can narrow a wildcard or require stricter
+validation. An extension can combine inherited and local attribute sets.
+
+For identity constraints, the validator builds a temporary view of typed
+values including defaulted attributes. Per-element key tables are built
+before checking references, so document order does not constrain references.
+ID and IDREF checks span the document. No per-instance state survives a
+validation call. The compiled schema does not retain the resolver.
 
 Simple types separate lexical checks from value comparisons. For example,
 an integer fixed at `7` accepts `007` and retains the original text. Integer
@@ -175,13 +188,15 @@ parser retains its Fifth Edition rules. Validation never mutates the tree
 or inserts defaults.
 
 XML input limits apply to both schemas and instances. Compilation defaults
-to `max_components: 100_000` and `max_derivation_depth: 64`. Validation
+to `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.
+The byte budget is cumulative across the document graph. Validation
 defaults to `max_operations: 2_000_000`. Simple types also bound expansion
 to 256 units, lists to 65,536 items, and each pattern to 4,096 source bytes.
 Exhausting a limit returns `:limit_exceeded`, including inside a union.
 
 Run `mix test test/formata/schema/xml_schema` for the local conformance
-fixtures, datatype checks, and pattern tests.
+fixtures, datatype checks and pattern tests. The optional
+[W3C regression checks](xsd-conformance.md) run offline from a pinned archive.
 
 ### Codecs
 

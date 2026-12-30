@@ -238,11 +238,16 @@ defmodule Formata.Schema.XMLSchemaTest do
 
     for component <- [
           ~s(<xs:import namespace="urn:other" schemaLocation="https://example.invalid/other.xsd"/>),
-          ~s(<xs:include schemaLocation="file:///example.invalid/other.xsd"/>),
+          ~s(<xs:include schemaLocation="file:///example.invalid/other.xsd"/>)
+        ] do
+      assert {:error, [%Error{kind: :schema, code: :resolver_required}]} =
+               Schema.check(:xml_schema, xsd(component))
+    end
+
+    for component <- [
           ~s(<xs:redefine schemaLocation="other.xsd"/>),
-          ~s(<xs:element name="r"><xs:key name="k"/></xs:element>),
           ~s|<xs:complexType name="T"><xs:assert test="false()"/></xs:complexType>|,
-          ~s(<xs:complexType name="T"><xs:sequence><xs:any/></xs:sequence></xs:complexType>)
+          ~s(<xs:element name="r"><xs:alternative type="xs:int"/></xs:element>)
         ] do
       assert {:error, [%Error{kind: :schema, code: :unsupported_component}]} =
                Schema.check(:xml_schema, xsd(component))

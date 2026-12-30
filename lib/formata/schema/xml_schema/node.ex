@@ -49,10 +49,23 @@ defmodule Formata.Schema.XMLSchema.Node do
       node.raw.children
       |> Enum.with_index()
       |> Enum.flat_map(fn
-        {%Element{} = child, i} -> [read(child, node.scope, node.path ++ [:children, i])]
-        {%CDATA{value: value}, _} -> whitespace!(node, value)
-        {text, _} when is_binary(text) -> whitespace!(node, text)
-        _ -> []
+        {%Element{} = child, i} ->
+          [
+            Map.put(
+              read(child, node.scope, node.path ++ [:children, i]),
+              :context,
+              Map.get(node, :context)
+            )
+          ]
+
+        {%CDATA{value: value}, _} ->
+          whitespace!(node, value)
+
+        {text, _} when is_binary(text) ->
+          whitespace!(node, text)
+
+        _ ->
+          []
       end)
 
     case items do
@@ -104,6 +117,16 @@ defmodule Formata.Schema.XMLSchema.Node do
     end
   end
 
+  # Keep unsupported vocabulary distinct from illegal uses of implemented
+  # components. In particular a second annotation is a schema error.
+  @components ~w(schema annotation simpleType complexType element attribute
+    attributeGroup group choice all sequence any anyAttribute key keyref unique
+    field selector include import extension restriction simpleContent complexContent
+    list union length minLength maxLength pattern enumeration whiteSpace maxInclusive
+    maxExclusive minInclusive minExclusive totalDigits fractionDigits)
+  @unsupported_attributes ~w(substitutionGroup xpathDefaultNamespace defaultAttributes
+    defaultAttributesApply inheritable notNamespace notQName mode)
+
   def allow(node, keys) do
     Enum.each(node.attrs, fn
       {"id", value} ->
@@ -111,7 +134,14 @@ defmodule Formata.Schema.XMLSchema.Node do
 
       {key, _} ->
         unless key in keys do
-          fail(node, :unsupported_attribute, "unsupported attribute #{key} on #{node.tag}", %{
+          code =
+            if key in @unsupported_attributes or
+                 (key == "fixed" and node.tag not in ["element", "attribute"]) or
+                 (key == "targetNamespace" and node.tag in ["element", "attribute"]),
+               do: :unsupported_attribute,
+               else: :invalid_schema
+
+          fail(node, code, "unexpected attribute #{key} on #{node.tag}", %{
             attribute: key
           })
         end
@@ -146,10 +176,41 @@ defmodule Formata.Schema.XMLSchema.Node do
     end
   end
 
+  def methods(node, key, allowed, default) do
+    case node.attrs[key] do
+      nil ->
+        Enum.filter(default, &(&1 in allowed))
+
+      "#all" ->
+        allowed
+
+      value ->
+        methods = String.split(value, ~r/[\x20\t\r\n]+/, trim: true, parts: 257)
+        if length(methods) > 256, do: fail(node, :limit_exceeded, "too many derivation methods")
+
+        unless Enum.all?(methods, &(&1 in allowed)),
+          do: fail(node, :invalid_schema, "invalid #{key} on #{node.tag}")
+
+        Enum.uniq(methods)
+    end
+  end
+
   def qname(node, text) do
     case expand(text, node.scope) do
-      {:ok, key} -> key
-      :error -> fail(node, :invalid_qname, "invalid or unbound QName #{inspect(text)}")
+      {:ok, {namespace, local}} ->
+        ctx = node.context
+        ns = namespace || ctx.adopt
+
+        unless ns == ctx.target or ns == @xsd or MapSet.member?(ctx.imports, ns) do
+          fail(node, :namespace_not_imported, "reference to a namespace without xs:import", %{
+            namespace: ns
+          })
+        end
+
+        {ns, local}
+
+      :error ->
+        fail(node, :invalid_qname, "invalid or unbound QName #{inspect(text)}")
     end
   end
 
@@ -163,6 +224,9 @@ defmodule Formata.Schema.XMLSchema.Node do
              Map.has_key?(scope, prefix), do: {:ok, {scope[prefix], local}}, else: :error
     end
   end
+
+  def unsupported(%{tag: tag} = node) when tag in @components,
+    do: fail(node, :invalid_schema, "misplaced XSD component #{tag}")
 
   def unsupported(node),
     do: fail(node, :unsupported_component, "unsupported or misplaced XSD component #{node.tag}")

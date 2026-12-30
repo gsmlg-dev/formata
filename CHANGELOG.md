@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Multi-document XSD compilation with an explicit resolver for includes
+  and imports, namespace checks and shared document and byte limits.
+- Named groups, attribute groups, element and attribute wildcards, type
+  restrictions, abstract declarations and derivation checks for `xsi:type`.
+- Typed `xs:key`, `xs:unique` and `xs:keyref` validation, plus document-wide
+  ID, IDREF and IDREFS checks.
+- Optional offline regression checks for 2,562 selected W3C XSD 1.0 cases
+  with a reviewed baseline of known gaps.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

@@ -1,6 +1,6 @@
 defmodule Formata.Schema.XMLSchema do
   @moduledoc """
-  Compile a self-contained subset of XML Schema 1.0 and validate XML trees.
+  Compile a subset of XML Schema 1.0 and validate XML trees.
 
   Both inputs may be UTF-8 XML, a `Formata.XML.Document` or a standalone
   `Formata.XML.Element`. Names are compared by namespace URI and local name.
@@ -20,28 +20,67 @@ defmodule Formata.Schema.XMLSchema do
     recursive element references, qualified and unqualified names.
   * Simple restrictions, lists, unions, enumeration, length, whitespace,
     digit and range facets, and XML Schema patterns including class subtraction.
-  * Ordered sequences, choices, all groups, repetition, mixed content,
-    simple and complex content extension, attributes, fixed and default values.
-  * `xsi:nil` and a subset of `xsi:type` covering the declared type, named
-    extensions and concrete types on `xs:anyType`. Schema location hints
-    never replace the compiled schema.
+  * Sequences, choices, all groups, named groups, attribute groups, mixed
+    content and namespace wildcards with strict, lax or skipped assessment.
+  * Simple and complex content extensions, restrictions on compatible
+    particles and attributes, abstract declarations, `block`, `final`,
+    `xsi:nil` and derived `xsi:type`. The root needs a global declaration.
+  * `xs:key`, `xs:unique` and `xs:keyref` with the XSD selector and field
+    XPath subset. Prefixes use the schema's bindings. Unprefixed paths
+    select names without a namespace. Predicates and functions are invalid.
+  * Document-wide `xs:ID`, `xs:IDREF` and `xs:IDREFS` checks. Defaulted
+    attributes participate in comparisons without changing the input.
 
-  Unsupported components such as external references, wildcards, identity
-  constraints, substitution groups, complex type restrictions and XSD 1.1
-  assertions fail compilation. QName, NOTATION, ID/IDREF and entity value
-  types and Unicode block escapes in patterns are outside this subset.
+  Unsupported features include `xs:redefine`, substitution groups, XSD 1.1
+  assertions, QName, NOTATION and entity value types, and Unicode block
+  escapes in patterns. Particle restriction checks are conservative and
+  can reject equivalent models with different group structures.
+
+  ## Composing schemas
+
+  Supply a one-argument `:resolver` when compiling schemas with `xs:include`
+  or `xs:import`. It receives a request map and returns `{:ok, source}`
+  or `{:error, reason}`. The source may be XML text, a document or an
+  element. All locations are untrusted input. Prefer a closed catalog.
+
+      iex> root = ~s(<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="parts/n.xsd"/></xs:schema>)
+      iex> part = ~s(<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="n" type="xs:int"/></xs:schema>)
+      iex> files = %{"catalog/parts/n.xsd" => part}
+      iex> resolver = fn %{uri: uri} ->
+      ...>   case Map.fetch(files, uri) do
+      ...>     :error -> {:error, :unknown}
+      ...>     found -> found
+      ...>   end
+      ...> end
+      iex> {:ok, s} = Formata.Schema.xml_schema(root, base_uri: "catalog/main.xsd", resolver: resolver)
+      iex> Formata.validate("<n>42</n>", s)
+      :ok
+
+  Request fields are `:kind` (`:include` or `:import`), `:namespace` (the
+  expected target namespace), `:base_uri` (the referring document),
+  `:location` (the schema location) and `:uri` (the resolved identifier).
+  Both location fields are `nil` for imports without a location. Resolve
+  those by namespace. A missing namespace is represented by `nil`.
+
+  Locations are resolved lexically against `:base_uri`. There is no
+  implicit file or network access. Resolution runs once per identifier
+  during compilation. The compiled schema omits the callback and ignores
+  instance schema location hints.
 
   ## Errors and limits
 
   Validation returns the first error. Instance paths start at the root element.
   `[:children, i]` and `[:attributes, i]` use zero-based indexes into the
   original tree, including intervening comments and text. `schema_path` uses
-  the same convention for the schema. Malformed schema XML produces a
+  the same convention for the schema. External paths begin with
+  `[:documents, identifier]`. Malformed schema XML produces a
   `:schema` error. Malformed instance XML produces a `:parse` error.
 
   Both operations accept the XML codec limits `:max_bytes`, `:max_depth`,
   `:max_nodes` and `:max_attributes` independently. Compile limits apply
-  to the schema only. Resource limits can reject otherwise valid documents.
+  to the schema only. The byte budget covers all compiled documents.
+  Depth, node and attribute limits apply separately to each XML tree.
+  Resource limits can reject otherwise valid documents.
   """
 
   alias Formata.{Codec, Error, Schema}
@@ -54,21 +93,31 @@ defmodule Formata.Schema.XMLSchema do
   @doc """
   Compiles an XSD for reuse with `Formata.validate/3`.
 
-  `:max_components` (100,000) bounds compiled declarations and content
-  models, facets and compiled pattern states. `:max_derivation_depth` (64) bounds type dependencies.
+  `:resolver` and `:base_uri` control composition as described above.
+  `:max_documents` (64) counts the root and each distinct document and
+  effective namespace pair. `:max_components` (100,000) bounds declarations,
+  content models, identity paths, facets and compiled pattern states.
+  `:max_derivation_depth` (64) bounds type and group dependencies.
   """
   @spec compile(input, keyword) :: {:ok, Schema.t()} | {:error, [Error.t(), ...]}
   def compile(source, opts \\ []) do
-    with {:ok, limits} <- options(opts, %{max_components: 100_000, max_derivation_depth: 64}),
-         {:ok, root} <- read(source, limits, :schema),
-         {:ok, compiled} <- Compiler.compile(root, limits) do
+    with {:ok, limits} <-
+           options(opts, %{
+             max_components: 100_000,
+             max_derivation_depth: 64,
+             max_documents: 64,
+             base_uri: nil,
+             resolver: nil
+           }),
+         {:ok, root, size} <- read(source, limits, :schema),
+         {:ok, compiled} <- Compiler.compile(root, size, limits, &read(&1, &2, :schema)) do
       {:ok,
        %Schema{
          kind: :xml_schema,
          backend: __MODULE__,
          dialect: :xsd_1_0,
          source: source,
-         options: opts,
+         options: Keyword.delete(opts, :resolver),
          compiled: compiled
        }}
     end
@@ -77,12 +126,12 @@ defmodule Formata.Schema.XMLSchema do
   @doc """
   Validates a single XML instance without inserting defaults or casting values.
 
-  `:max_operations` (2,000,000) bounds traversal and content model matching.
+  `:max_operations` (2,000,000) bounds traversal, content matching and identity checks.
   """
   @spec validate(Schema.t(), input, keyword) :: :ok | {:error, [Error.t(), ...]}
   def validate(%Schema{kind: :xml_schema, compiled: compiled}, instance, opts \\ []) do
     with {:ok, limits} <- options(opts, %{max_operations: 2_000_000}),
-         {:ok, root} <- read(instance, limits, :validation) do
+         {:ok, root, _size} <- read(instance, limits, :validation) do
       Validator.validate(root, compiled, limits.max_operations)
     end
   end
@@ -92,8 +141,16 @@ defmodule Formata.Schema.XMLSchema do
       {specific, common} = Keyword.split(opts, Map.keys(defaults))
 
       specs =
-        for key <- Map.keys(defaults),
-            do: {key, &(is_integer(&1) and &1 > 0), "a positive integer"}
+        Enum.map(Map.keys(defaults), fn
+          :resolver ->
+            {:resolver, &is_function(&1, 1), "a single-argument resolver"}
+
+          :base_uri ->
+            {:base_uri, &(is_binary(&1) and &1 != "" and String.valid?(&1)), "a URI string"}
+
+          key ->
+            {key, &(is_integer(&1) and &1 > 0), "a positive integer"}
+        end)
 
       with :ok <- Codec.check_options(specific, specs, @fields),
            {:ok, xml} <- Limits.parse(common) do
@@ -111,7 +168,7 @@ defmodule Formata.Schema.XMLSchema do
 
   defp read(input, limits, kind) when is_binary(input) do
     case Parser.decode(input, limits) do
-      {:ok, %Document{root: root}} -> {:ok, root}
+      {:ok, %Document{root: root}} -> {:ok, root, byte_size(input)}
       {:error, errors} when kind == :schema -> remap(errors, kind)
       error -> error
     end
@@ -119,8 +176,11 @@ defmodule Formata.Schema.XMLSchema do
 
   defp read(tree, limits, kind) when is_struct(tree, Document) or is_struct(tree, Element) do
     case Encoder.encode_to_iodata(tree, limits) do
-      {:ok, _} -> {:ok, if(is_struct(tree, Document), do: tree.root, else: tree)}
-      {:error, errors} -> remap(errors, kind)
+      {:ok, iodata} ->
+        {:ok, if(is_struct(tree, Document), do: tree.root, else: tree), IO.iodata_length(iodata)}
+
+      {:error, errors} ->
+        remap(errors, kind)
     end
   end
 

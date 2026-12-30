@@ -3,7 +3,18 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
   alias Formata.Error
   alias Formata.Schema.XMLSchema
-  alias Formata.Schema.XMLSchema.{Compiler, Model, Node, Simple}
+
+  alias Formata.Schema.XMLSchema.{
+    Compiler,
+    Derivation,
+    Identity,
+    IDs,
+    Model,
+    Node,
+    Simple,
+    Wildcard
+  }
+
   alias Formata.XML.{CDATA, Element, Namespaces}
 
   @xsi "http://www.w3.org/2001/XMLSchema-instance"
@@ -16,7 +27,8 @@ defmodule Formata.Schema.XMLSchema.Validator do
     if is_nil(decl),
       do: fail([], nil, :unknown_element, "no global declaration for root", %{name: name})
 
-    visit(root, decl, cache, Namespaces.initial(), [], remaining)
+    {remaining, projected} = visit(root, decl, cache, Namespaces.initial(), [], remaining)
+    if projected, do: IDs.projected(projected, remaining)
     :ok
   catch
     {:invalid_instance, error} -> {:error, [error]}
@@ -25,73 +37,117 @@ defmodule Formata.Schema.XMLSchema.Validator do
   defp key(node), do: {node.name.uri, node.name.local}
 
   defp visit(element, decl, cache, inherited, path, remaining) do
+    if Map.get(decl, :abstract, false),
+      do: fail(path, decl, :abstract_element, "abstract element cannot occur directly")
+
     scope = Node.scope(inherited, element.namespaces)
     attrs = Map.new(Enum.with_index(element.attributes), fn {a, i} -> {key(a), {a.value, i}} end)
     type = actual_type(attrs[{@xsi, "type"}], decl, cache, scope, path)
+
+    if Map.get(type, :abstract, false),
+      do: fail(path, decl, :abstract_type, "abstract type requires a concrete xsi:type")
+
     nilled = nilled?(attrs[{@xsi, "nil"}], decl, path)
     rules = Map.get(type, :attrs, %{})
     remaining = charge(remaining, 1 + map_size(attrs) + map_size(rules), path, decl)
-    check_attrs(attrs, rules, type.kind, cache, path, decl)
+    parsed = check_attrs(attrs, rules, type, cache, path, decl, scope, nilled)
 
     {items, text} = content(element.children)
 
-    cond do
-      nilled ->
-        if items != [] or text != "" or match?({:fixed, _}, decl.constraint),
-          do:
+    simple = if type.kind == :simple, do: type, else: Map.get(type, :simple)
+
+    {remaining, value, children} =
+      cond do
+        nilled ->
+          if items != [] or text != "" or match?({:fixed, _}, decl.constraint),
+            do:
+              fail(
+                path,
+                decl,
+                :nil_content,
+                "nilled element must be empty and cannot have a fixed value"
+              )
+
+          {remaining, if(simple, do: :nilled, else: :complex), []}
+
+        simple ->
+          if items != [] do
+            {_, _, index} = hd(items)
+
             fail(
-              path,
+              path ++ [:children, index],
               decl,
-              :nil_content,
-              "nilled element must be empty and cannot have a fixed value"
+              :unexpected_element,
+              "simple content cannot have child elements"
             )
+          end
 
-        remaining
+          value =
+            if text == "" and decl.constraint != nil, do: elem(decl.constraint, 1), else: text
 
-      type.kind == :simple or (type.kind == :complex and type.simple != nil) ->
-        if items != [] do
-          {_, _, index} = hd(items)
+          cost = if decl.constraint, do: div(byte_size(elem(decl.constraint, 1)), 32), else: 0
+          remaining = charge(remaining, cost, path, decl)
+          {remaining, check_value(simple, value, decl, path), []}
 
-          fail(
-            path ++ [:children, index],
-            decl,
-            :unexpected_element,
-            "simple content cannot have child elements"
-          )
-        end
+        true ->
+          check_text(type, decl, items, text, path)
+          {matches, remaining} = match_children(type, items, path, decl, remaining)
 
-        simple = if type.kind == :simple, do: type, else: type.simple
-        value = if text == "" and decl.constraint != nil, do: elem(decl.constraint, 1), else: text
-        check_value(simple, value, decl, path)
-        remaining
+          {remaining, children} =
+            Enum.reduce(matches, {remaining, []}, fn {child, {name, element, index}},
+                                                     {budget, acc} ->
+              at = path ++ [:children, index]
 
-      true ->
-        check_text(type, decl, items, text, path)
-        {matches, remaining} = match_children(type, items, path, decl, remaining)
+              {budget, projected} =
+                case declaration(child, name, element, at, cache) do
+                  :skip -> Identity.skipped(element, at, budget)
+                  resolved -> visit(element, resolved, cache, scope, at, budget)
+                end
 
-        Enum.reduce(matches, remaining, fn {child, {name, element, index}}, budget ->
-          child =
-            case child do
-              %{ref: true} ->
-                Map.fetch!(cache, {:element, name})
+              {budget, if(projected, do: [projected | acc], else: acc)}
+            end)
 
-              :lax ->
-                Map.get(cache, {:element, name}, %{
-                  type: %{kind: :any},
-                  identity: {@xsd, "anyType"},
-                  nillable: true,
-                  constraint: nil,
-                  path: nil
-                })
+          {remaining, :complex, Enum.reverse(children)}
+      end
 
-              local ->
-                local
-            end
-
-          visit(element, child, cache, scope, path ++ [:children, index], budget)
-        end)
+    if cache[:identities] || children != [] || IDs.value?(value) || map_size(parsed) > 0 do
+      Identity.project(decl, key(element), path, parsed, value, children, remaining)
+    else
+      {remaining, nil}
     end
   end
+
+  defp declaration(%{ref: true}, name, _, _, cache), do: Map.fetch!(cache, {:element, name})
+  defp declaration(%{kind: :wildcard, process: :skip}, _, _, _, _), do: :skip
+
+  defp declaration(%{kind: :wildcard} = rule, name, element, path, cache) do
+    declared = cache[{:element, name}]
+
+    if not is_nil(declared) or rule.process == :lax or
+         Enum.any?(element.attributes, &(key(&1) == {@xsi, "type"})) do
+      declared || implicit(rule.path)
+    else
+      fail(
+        path,
+        rule,
+        :unknown_element,
+        "strict wildcard requires an element declaration or xsi:type",
+        %{name: name}
+      )
+    end
+  end
+
+  defp declaration(:lax, name, _, _, cache), do: cache[{:element, name}] || implicit(nil)
+  defp declaration(local, _, _, _, _), do: local
+
+  defp implicit(path),
+    do: %{
+      type: %{kind: :any},
+      identity: {@xsd, "anyType"},
+      nillable: true,
+      constraint: nil,
+      path: path
+    }
 
   defp content(children) do
     {items, text} =
@@ -143,9 +199,12 @@ defmodule Formata.Schema.XMLSchema.Validator do
   defp actual_type({text, i}, decl, cache, scope, path) do
     at = path ++ [:attributes, i]
 
+    base = Compiler.resolve(decl.type, cache)
+    blocked = Map.get(decl, :block, []) ++ Map.get(base, :block, [])
+
     with {:ok, name} <- Node.expand(Node.trim(text), scope),
          type when not is_nil(type) <- find_type(name, cache),
-         true <- decl.identity == {@xsd, "anyType"} or derived?(name, decl.identity, cache) do
+         true <- Derivation.compatible?(type, base, blocked) do
       type
     else
       _ ->
@@ -164,15 +223,6 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
   defp find_type(name, cache), do: Map.get(cache, {:type, name})
 
-  defp derived?(name, name, _), do: true
-
-  defp derived?(name, target, cache) do
-    case Map.get(cache, {:type, name}) do
-      %{base: base} when not is_nil(base) -> derived?(base, target, cache)
-      _ -> false
-    end
-  end
-
   defp nilled?(nil, _, _), do: false
 
   defp nilled?({text, i}, decl, path) do
@@ -186,35 +236,97 @@ defmodule Formata.Schema.XMLSchema.Validator do
     end
   end
 
-  defp check_attrs(attrs, rules, kind, cache, path, decl) do
-    Enum.each(rules, fn {name, rule} ->
-      if rule.use == "required" and not Map.has_key?(attrs, name),
-        do: fail(path, rule, :required, "missing required attribute", %{name: name})
-    end)
+  defp check_attrs(attrs, rules, type, cache, path, decl, scope, nilled) do
+    initial =
+      Enum.reduce(rules, %{}, fn {name, rule}, acc ->
+        cond do
+          Map.has_key?(attrs, name) ->
+            acc
 
-    Enum.each(attrs, fn
-      {{@xsi, local}, _}
-      when local in ["type", "nil", "schemaLocation", "noNamespaceSchemaLocation"] ->
-        :ok
+          rule.use == "required" ->
+            fail(path, rule, :required, "missing required attribute", %{name: name})
 
-      {name, {text, i}} ->
-        rule = if kind == :any, do: cache[{:attribute, name}], else: rules[name]
+          rule.use != "prohibited" && rule.constraint &&
+              (cache[:identities] || IDs.typed?(rule.type)) ->
+            Map.put(acc, name, rule.typed_constraint)
+
+          true ->
+            acc
+        end
+      end)
+
+    wildcard = Map.get(type, :wildcard)
+
+    {parsed, _} =
+      Enum.reduce(attrs, {initial, Map.get(type, :has_id, false)}, fn {name, {text, i}},
+                                                                      {acc, has_id} ->
         at = path ++ [:attributes, i]
 
-        case rule do
-          nil when kind == :any ->
-            :ok
+        {value, wildcard_id} =
+          case name do
+            {@xsi, "nil"} ->
+              {nilled, false}
 
-          nil ->
-            fail(at, decl, :unexpected_attribute, "undeclared attribute", %{name: name})
+            {@xsi, "type"} ->
+              {:ok, {ns, local}} = Node.expand(Node.trim(text), scope)
+              {{:qname, ns, local}, false}
 
-          %{use: "prohibited"} ->
-            fail(at, rule, :prohibited, "prohibited attribute", %{name: name})
+            {@xsi, hint} when hint in ["schemaLocation", "noNamespaceSchemaLocation"] ->
+              {:untyped, false}
 
-          _ ->
-            check_value(rule.type, text, rule, at)
-        end
-    end)
+            _ ->
+              rule =
+                cond do
+                  Map.has_key?(rules, name) ->
+                    rules[name]
+
+                  type.kind == :any ->
+                    cache[{:attribute, name}]
+
+                  not Wildcard.allows?(wildcard, name) ->
+                    fail(at, decl, :unexpected_attribute, "undeclared attribute", %{name: name})
+
+                  wildcard.process == :skip ->
+                    nil
+
+                  wildcard.process == :lax ->
+                    cache[{:attribute, name}]
+
+                  true ->
+                    cache[{:attribute, name}] ||
+                      fail(
+                        at,
+                        wildcard,
+                        :unexpected_attribute,
+                        "strict wildcard requires an attribute declaration",
+                        %{name: name}
+                      )
+                end
+
+              case rule do
+                nil ->
+                  {:untyped, false}
+
+                %{use: "prohibited"} ->
+                  fail(at, rule, :prohibited, "prohibited attribute", %{name: name})
+
+                _ ->
+                  {check_value(rule.type, text, rule, at),
+                   not Map.has_key?(rules, name) and IDs.id?(rule.type)}
+              end
+          end
+
+        if wildcard_id and has_id,
+          do:
+            fail(at, decl, :multiple_id_attributes, "only one ID attribute is allowed", %{
+              name: name
+            })
+
+        acc = if cache[:identities] || IDs.value?(value), do: Map.put(acc, name, value), else: acc
+        {acc, wildcard_id or has_id}
+      end)
+
+    parsed
   end
 
   defp check_value(type, text, decl, path) do
@@ -222,12 +334,16 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
     case decl.constraint do
       {:fixed, fixed} ->
-        if value != parse(type, fixed, decl, path),
+        expected = Map.get_lazy(decl, :typed_constraint, fn -> parse(type, fixed, decl, path) end)
+
+        if value != expected,
           do: fail(path, decl, :fixed, "value differs from the fixed value")
 
       _ ->
         :ok
     end
+
+    value
   end
 
   defp parse(type, text, decl, path) do

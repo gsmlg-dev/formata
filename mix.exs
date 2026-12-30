@@ -53,6 +53,7 @@ defmodule Formata.MixProject do
       extras: [
         "README.md",
         "docs/design.md",
+        "docs/xsd-conformance.md",
         "docs/toml-correctness-review.md",
         "docs/yaml-correctness-review.md",
         "docs/release.md",

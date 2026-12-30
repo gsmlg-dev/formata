@@ -9,7 +9,7 @@ defmodule Formata.Schema do
     * `:json_schema` - JSON Schema documents (Draft 7 or Draft 2020-12),
       compiled and validated by `Formata.JSONSchema`. See
       `Formata.Schema.JSONSchema`.
-    * `:xml_schema` - self-contained XML Schema 1.0 documents compiled and
+    * `:xml_schema` - XML Schema 1.0 documents compiled and
       validated by `Formata.Schema.XMLSchema`.
 
   Validation never converts between schema systems. Explicit native wire
