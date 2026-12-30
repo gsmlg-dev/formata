@@ -65,6 +65,12 @@ defmodule Formata.XML.XPath.Evaluator do
   # operation budget all belong to the same evaluation.
   def eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))
 
+  # XSLT passes these callbacks only for its own expression dialect.
+  defp run({:key, scope, args}, context, budget),
+    do: context.lookup_key.(scope, args, context, budget)
+
+  defp run(:current, context, budget), do: {[Map.get(context, :current, context.id)], budget}
+
   defp run({:var, key}, context, budget) do
     {value, budget} =
       case Map.fetch(context.variables, key) do
@@ -171,7 +177,7 @@ defmodule Formata.XML.XPath.Evaluator do
         {:halt, empty}
 
       predicate, {ids, budget} ->
-        context = %{context | size: length(ids)}
+        context = Map.put_new(%{context | size: length(ids)}, :current, context.id)
 
         {rev, _, budget} =
           Enum.reduce(ids, {[], 1, budget}, fn id, {acc, position, budget} ->

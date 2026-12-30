@@ -3,14 +3,14 @@ defmodule Formata.XML.XSLT.Compiler do
 
   alias Formata.XML.{CDATA, Element, Namespaces, XSLT}
   alias Formata.XML.XPath.Numbers
-  alias Formata.XML.XSLT.Expression
+  alias Formata.XML.XSLT.{AttributeSets, Expression, Modules, Number}
   import Formata.XML.XSLT, only: [fail: 2, fail: 3]
 
   @xsl "http://www.w3.org/1999/XSL/Transform"
   @xml "http://www.w3.org/XML/1998/namespace"
   @bindings ["variable", "param"]
 
-  def compile(root) do
+  def compile(root, opts, read_source) do
     ctx = %{
       scope: Namespaces.initial(),
       preserve: false,
@@ -21,19 +21,41 @@ defmodule Formata.XML.XSLT.Compiler do
       named: MapSet.new()
     }
 
-    sheet = read(root, ctx)
+    groups =
+      Modules.expand(sheet(root, ctx), opts, fn input, remaining ->
+        {root, size} = read_source.(input, remaining)
+        {sheet(root, ctx), size}
+      end)
 
-    if sheet.tag not in ["stylesheet", "transform"],
-      do: invalid("expected xsl:stylesheet or xsl:transform")
+    {named, globals} =
+      Enum.reduce(groups, {MapSet.new(), MapSet.new()}, fn {_, _, nodes}, {names, vars} ->
+        local_names =
+          keys(nodes, fn n -> n.tag == "template" and Map.has_key?(n.attrs, "name") end)
 
-    allow(sheet, ~w(version exclude-result-prefixes))
-    if required(sheet, "version") != "1.0", do: unsupported("only XSLT 1.0 is supported")
-    top = declarations(sheet)
-    named = keys(top, fn n -> n.tag == "template" and Map.has_key?(n.attrs, "name") end)
-    globals = keys(top, &(&1.tag in @bindings))
-    ctx = %{ctx | named: named, globals: globals}
-    base = %{templates: %{}, patterns: [], globals: %{}, output: %{}, whitespace: []}
-    program = Enum.reduce(top, base, &top_level(&1, ctx, &2))
+        local_vars = keys(nodes, &(&1.tag in @bindings))
+        {MapSet.union(names, local_names), MapSet.union(vars, local_vars)}
+      end)
+
+    top = Enum.flat_map(groups, &elem(&1, 2))
+
+    ctx =
+      Map.merge(ctx, %{named: named, globals: globals, attribute_sets: AttributeSets.names(top)})
+
+    base = %{
+      templates: %{},
+      patterns: [],
+      globals: %{},
+      output: %{},
+      whitespace: [],
+      keys: [],
+      attribute_sets: AttributeSets.compile(top, ctx, &body/2)
+    }
+
+    program =
+      Enum.reduce(groups, base, fn {rank, first, nodes}, program ->
+        scope = Map.merge(ctx, %{rank: rank, first: first})
+        Enum.reduce(nodes, program, &top_level(&1, scope, &2))
+      end)
 
     %{
       program
@@ -42,12 +64,42 @@ defmodule Formata.XML.XSLT.Compiler do
     }
   end
 
+  defp sheet(root, ctx) do
+    sheet = read(root, ctx)
+
+    if sheet.tag not in ["stylesheet", "transform"],
+      do: invalid("expected xsl:stylesheet or xsl:transform")
+
+    allow(sheet, ~w(version exclude-result-prefixes))
+    if required(sheet, "version") != "1.0", do: unsupported("only XSLT 1.0 is supported")
+    declarations(sheet)
+  end
+
   defp keys(nodes, filter) do
     Enum.reduce(Enum.filter(nodes, filter), MapSet.new(), fn node, seen ->
       key = key(node, "name")
       if MapSet.member?(seen, key), do: invalid("duplicate global variable or named template")
       MapSet.put(seen, key)
     end)
+  end
+
+  defp top_level(%{tag: "attribute-set"}, _, p), do: p
+
+  defp top_level(%{tag: "key"} = node, ctx, p) do
+    allow(node, ~w(name match use))
+    empty(node)
+
+    ctx =
+      Map.merge(ctx, %{
+        scope: node.scope,
+        globals: MapSet.new(),
+        locals: MapSet.new(),
+        defining_key: true
+      })
+
+    patterns = Expression.patterns(required(node, "match"), ctx)
+    use_expr = expr(node, "use", ctx)
+    %{p | keys: [{key(node, "name"), patterns, use_expr} | p.keys]}
   end
 
   defp top_level(%{tag: "output"} = node, _, p) do
@@ -67,7 +119,7 @@ defmodule Formata.XML.XSLT.Compiler do
     %{p | output: Map.merge(p.output, a)}
   end
 
-  defp top_level(%{tag: instr} = node, _, p) when instr in ["strip-space", "preserve-space"] do
+  defp top_level(%{tag: instr} = node, ctx, p) when instr in ["strip-space", "preserve-space"] do
     allow(node, ["elements"])
     empty(node)
 
@@ -85,7 +137,7 @@ defmodule Formata.XML.XSLT.Compiler do
               end
           end
 
-        {test, instr == "strip-space"}
+        {test, {ctx.rank, instr == "strip-space"}}
       end
 
     if rules == [], do: invalid("expected a nonempty list of names")
@@ -127,7 +179,7 @@ defmodule Formata.XML.XSLT.Compiler do
     patterns =
       if match do
         for {path, default} <- Expression.patterns(match, %{ctx | scope: node.scope}),
-            do: {priority || default, mode, path, template}
+            do: {{ctx.rank, priority || default}, mode, path, {ctx.first, template}}
       else
         []
       end
@@ -181,9 +233,17 @@ defmodule Formata.XML.XSLT.Compiler do
     {key(node, "name"), value}
   end
 
+  defp instruction(%{tag: "apply-imports"} = node, _) do
+    allow(node, [])
+    empty(node)
+    :apply_imports
+  end
+
+  defp instruction(%{tag: "number"} = node, ctx), do: {:number, Number.compile(node, ctx)}
+
   defp instruction(%{tag: :literal} = node, ctx) do
     attrs = for {name, value} <- node.literal, do: {name, Expression.avt(value, ctx)}
-    {:literal, node.name, node.ns, attrs, body(node.children, ctx)}
+    {:literal, node.name, node.ns, AttributeSets.uses(node, ctx), attrs, body(node.children, ctx)}
   end
 
   defp instruction(%{tag: "text"} = node, _) do
@@ -205,8 +265,8 @@ defmodule Formata.XML.XSLT.Compiler do
   end
 
   defp instruction(%{tag: "copy"} = node, ctx) do
-    allow(node, [])
-    {:copy, body(node.children, ctx)}
+    allow(node, ["use-attribute-sets"])
+    {:copy, {AttributeSets.uses(node, ctx), body(node.children, ctx)}}
   end
 
   defp instruction(%{tag: "if"} = node, ctx) do
@@ -262,11 +322,16 @@ defmodule Formata.XML.XSLT.Compiler do
   end
 
   defp instruction(%{tag: tag} = node, ctx) when tag in ["element", "attribute"] do
-    allow(node, ~w(name namespace))
+    allow(
+      node,
+      if(tag == "element", do: ~w(name namespace use-attribute-sets), else: ~w(name namespace))
+    )
+
     kind = if tag == "element", do: :element, else: :attribute
     name = Expression.avt(required(node, "name"), ctx)
     ns = if uri = node.attrs["namespace"], do: Expression.avt(uri, ctx)
-    {:dynamic, kind, name, ns, node.scope, body(node.children, ctx)}
+    uses = if kind == :element, do: AttributeSets.uses(node, ctx), else: []
+    {:dynamic, kind, name, ns, node.scope, uses, body(node.children, ctx)}
   end
 
   defp instruction(%{tag: "comment"} = node, ctx) do
@@ -414,7 +479,7 @@ defmodule Formata.XML.XSLT.Compiler do
         Enum.flat_map(el.attributes, fn a ->
           cond do
             a.name.uri != @xsl -> [{a.name, a.value}]
-            a.name.local == "exclude-result-prefixes" -> []
+            a.name.local in ["exclude-result-prefixes", "use-attribute-sets"] -> []
             true -> unsupported("unsupported xsl:#{a.name.local} on literal element")
           end
         end)
@@ -424,6 +489,7 @@ defmodule Formata.XML.XSLT.Compiler do
         scope: scope,
         children: children,
         literal: literal,
+        uses: Formata.XML.attribute(el, {@xsl, "use-attribute-sets"}),
         name: el.name,
         ns: if(el.namespaces[nil] == "", do: Map.put(output_ns, nil, ""), else: output_ns)
       }

@@ -49,8 +49,10 @@ defmodule Formata.XML.XPath.Parser do
   }
 
   @spec parse(binary, map, non_neg_integer) :: {:ok, term} | {:error, [Error.t(), ...]}
-  def parse(source, namespaces, max_depth) do
-    state = %{namespaces: namespaces, depth: 0, max_depth: max_depth}
+  def parse(source, namespaces, max_depth), do: parse(source, namespaces, max_depth, :xpath)
+
+  def parse(source, namespaces, max_depth, dialect) do
+    state = %{dialect: dialect, namespaces: namespaces, depth: 0, max_depth: max_depth}
 
     case Lexer.tokens(source) do
       {:ok, tokens} ->
@@ -132,7 +134,13 @@ defmodule Formata.XML.XPath.Parser do
 
   defp path([{{:name, nil, name}, offset}, {"(", _} | rest], state)
        when not is_map_key(@kinds, name) do
-    arity = Values.arity(name)
+    arity =
+      case {state.dialect, name} do
+        {:xslt, "key"} -> 2..2
+        {:xslt, "current"} -> 0..0
+        _ -> Values.arity(name)
+      end
+
     if arity == :unknown, do: fail(offset, :unsupported_function, "unsupported XPath function")
     nested = nest(state, offset)
 
@@ -151,7 +159,14 @@ defmodule Formata.XML.XPath.Parser do
       })
     end
 
-    filter({:call, name, args}, rest, state)
+    expr =
+      case name do
+        "key" -> {:key, state.namespaces, args}
+        "current" -> :current
+        _ -> {:call, name, args}
+      end
+
+    filter(expr, rest, state)
   end
 
   defp path([{{:name, prefix, local}, offset}, {"(", _} | _], state)

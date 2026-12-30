@@ -24,8 +24,13 @@ defmodule Formata.XML.XSLT do
   element are accepted. The serializer emits a UTF-8 declaration unless
   `xsl:output` specifies `omit-xml-declaration="yes"`.
 
-  External resources, extension functions, imports, includes, DTDs and
-  disabling output escaping are unsupported. See the XSLT guide for scope.
+  Imports and includes require an explicit compile-time `:resolver`. The
+  callback receives a map with `:kind`, `:location`, `:uri` and `:base_uri`.
+  Return `{:ok, source}` or `{:error, reason}`. Supply an optional `:base_uri`
+  for the entry stylesheet. `:max_documents` defaults to 64, counting
+  repeated references. Stylesheets share one `:max_bytes` limit. Compile-time
+  options are invalid when transforming with a compiled stylesheet.
+  DTDs, extension functions and `document()` are unsupported.
 
   ## Options
 
@@ -49,6 +54,7 @@ defmodule Formata.XML.XSLT do
   defstruct [:program]
   @opaque t :: %__MODULE__{program: map}
   @type input :: binary | Document.t() | Element.t()
+  @module_options [:base_uri, :resolver, :max_documents]
   @defaults %{
     max_output_bytes: 16_777_216,
     max_operations: 2_000_000,
@@ -61,13 +67,41 @@ defmodule Formata.XML.XSLT do
   @spec compile(input, keyword) :: {:ok, t} | {:error, Formata.XML.errors()}
   def compile(stylesheet, opts \\ []) do
     with :ok <- keywords(opts),
-         {:ok, limits} <- Limits.parse(opts),
-         do: program(stylesheet, limits)
+         {modules, xml} <- Keyword.split(opts, @module_options),
+         {:ok, limits} <- Limits.parse(xml),
+         do: program(stylesheet, limits, modules)
   end
 
-  defp program(sheet, limits) do
-    with {:ok, doc} <- document(sheet, limits) do
-      {:ok, %__MODULE__{program: Compiler.compile(doc.root)}}
+  defp program(sheet, limits, modules) do
+    opts = Map.merge(%{resolver: nil, base_uri: nil, max_documents: 64}, Map.new(modules))
+
+    with true <-
+           (is_nil(opts.resolver) or is_function(opts.resolver, 1)) and
+             (is_nil(opts.base_uri) or (is_binary(opts.base_uri) and String.valid?(opts.base_uri))) and
+             is_integer(opts.max_documents) and opts.max_documents > 0 do
+      read = fn source, remaining ->
+        limits = %{limits | max_bytes: remaining}
+
+        with {:ok, doc} <- document(source, limits) do
+          size =
+            if is_binary(source) do
+              byte_size(source)
+            else
+              {:ok, data} = Encoder.encode_to_iodata(doc, limits)
+              IO.iodata_length(data)
+            end
+
+          {doc.root, size}
+        else
+          {:error, [err | _]} -> throw({:xslt, err})
+        end
+      end
+
+      {root, size} = read.(sheet, limits.max_bytes)
+      program = Compiler.compile(root, Map.put(opts, :bytes, limits.max_bytes - size), read)
+      {:ok, %__MODULE__{program: program}}
+    else
+      _ -> invalid()
     end
   catch
     {:xslt, error} -> {:error, [error]}
@@ -85,10 +119,11 @@ defmodule Formata.XML.XSLT do
 
   defp execute(source, stylesheet, opts, mode) do
     with :ok <- keywords(opts),
-         {args, xml} <- Keyword.split(opts, [:params | Map.keys(@defaults)]),
+         {modules, rest} <- Keyword.split(opts, @module_options),
+         {args, xml} <- Keyword.split(rest, [:params | Map.keys(@defaults)]),
          {:ok, limits} <- Limits.parse(xml),
          {:ok, config} <- options(args),
-         {:ok, sheet} <- compiled(stylesheet, limits),
+         {:ok, sheet} <- compiled(stylesheet, limits, modules),
          {:ok, doc} <- document(source, limits),
          result <- Runtime.transform(doc, sheet.program, config, limits),
          {:ok, data} <-
@@ -103,8 +138,9 @@ defmodule Formata.XML.XSLT do
       Error.error(:transform, code, message, backend: __MODULE__, format: :xml, details: details)
   end
 
-  defp compiled(%__MODULE__{} = sheet, _), do: {:ok, sheet}
-  defp compiled(sheet, limits), do: program(sheet, limits)
+  defp compiled(%__MODULE__{} = sheet, _, []), do: {:ok, sheet}
+  defp compiled(%__MODULE__{}, _, _), do: invalid()
+  defp compiled(sheet, limits, modules), do: program(sheet, limits, modules)
   defp document(bytes, limits) when is_binary(bytes), do: Parser.decode(bytes, limits)
   defp document(%Element{} = el, limits), do: document(%Document{root: el}, limits)
 

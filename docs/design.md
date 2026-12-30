@@ -354,8 +354,10 @@ that interpreter to include it. The library has no Python runtime dependency.
 XPath expressions use the namespace scope at the instruction that declares
 them. The compiler splits union patterns into branches so each has its own
 priority. For each source document the runtime builds one XPath index and
-evaluates each match pattern once. A table keyed by mode and node occurrence
-selects the winning template. Built-in rules handle unmatched nodes.
+evaluates each match pattern once. Each imported module receives a postorder
+rank. A table keyed by mode and node occurrence stores the winning template
+for each rank. `xsl:apply-imports` restricts dispatch to the current module's
+import subtree. The runtime builds key tables from the current input only. Built-in rules handle unmatched nodes.
 
 Named calls, template applications and iteration carry an explicit dynamic
 context. Global bindings are shared within one transformation. A template
@@ -366,8 +368,8 @@ result tree fragment retains its nodes for copying and its text for XPath.
 The result builder accumulates namespace bindings and attributes before
 children. Both the tree and binary entry points check the final document
 with the XML encoder. The runtime shares one operation budget across all
-XPath evaluations and template calls. No stylesheet can enable external
-resolution. See the [XSLT guide](xslt.md) for the supported subset.
+XPath evaluations and template calls. Resolution of includes and
+imports happens only through the caller's compile-time catalog. See the [XSLT guide](xslt.md) for the supported subset.
 
 ### Canonical XML
 

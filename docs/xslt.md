@@ -67,14 +67,51 @@ Supply binary, boolean, floating-point or exactly representable integer
 values within ±(2⁵³ − 1). Values are passed as data. A string such as
 `"1 + 2"` stays a string.
 
+## Modules, keys and numbering
+
+Supply an explicit resolver to compile a stylesheet with dependencies.
+Relative references use the containing module's URI. For example, the
+following catalog can satisfy an include with `href="base.xsl"`.
+
+```elixir
+catalog = %{"templates/base.xsl" => base_stylesheet}
+resolver = fn %{uri: uri} ->
+  case Map.fetch(catalog, uri) do
+    {:ok, source} -> {:ok, source}
+    :error -> {:error, :outside_catalog}
+  end
+end
+Formata.XML.XSLT.compile(sheet, base_uri: "templates/main.xsl", resolver: resolver)
+```
+
+Only trusted catalog entries should be returned. The callback receives
+`:kind` (`:include` or `:import`), `:base_uri`, `:location` and `:uri`. No callback
+or external document is retained for runtime resolution. The default
+64-document limit counts the principal stylesheet and each reference.
+The byte budget covers the expanded graph. Cycles are errors.
+
+Includes have their caller's precedence. Each import has lower precedence
+than its parent and later imports outrank earlier ones. `xsl:apply-imports`
+searches the imported subtree of the current template. Template priority
+and reverse declaration order break ties within a precedence level.
+
+- `xsl:key` declarations with the same expanded name contribute to one
+  per-transformation index. `key()` accepts scalar or node-set lookups
+  and returns unique nodes in document order. `current()` keeps the outer
+  evaluation node inside XPath predicates.
+- `xsl:attribute-set` supports composition through `use-attribute-sets` on
+  other sets, literal elements, `xsl:element` and `xsl:copy`. Explicit
+  attributes take precedence over attributes from sets.
+- `xsl:number` supports `single`, `multiple` and `any`, `count`, `from`,
+  explicit values, decimal grouping, Latin letters and Roman numerals.
+  Locale-specific numbering alphabets are unsupported.
+
 ## Scope and limits
 
-This is a subset. Unsupported features include stylesheet imports and
-includes, HTML and text serialization, keys, numbering, attribute sets,
-locale-sensitive sorting, standalone namespace node copying, extension
-instructions and XSLT-specific functions such as `document()` and `current()`.
-There is no DTD processing, file access, URL resolution, dynamic code
-execution or option to turn off output escaping.
+Unsupported features include HTML and text serialization, locale-sensitive
+sorting, standalone namespace node copying, extension instructions and
+`document()`. There is no implicit file access, network resolution, DTD
+processing, dynamic code execution or option to turn off output escaping.
 
 Direct references determine global evaluation order. Templates called while
 evaluating a global binding can request another global on demand. Each

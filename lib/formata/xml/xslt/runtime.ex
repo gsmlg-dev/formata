@@ -3,7 +3,7 @@ defmodule Formata.XML.XSLT.Runtime do
 
   alias Formata.XML.{Attribute, Comment, Document, Element, ProcessingInstruction, XSLT}
   alias Formata.XML.XPath.{Budget, Evaluator, Index, Namespace, Values}
-  alias Formata.XML.XSLT.{Compiler, Expression, Result}
+  alias Formata.XML.XSLT.{AttributeSets, Compiler, Expression, Keys, Number, Result}
 
   # Keep the XPath index, dynamic context and remaining allowance for the
   # entire transformation. A nested call never gets a fresh operation limit.
@@ -33,9 +33,12 @@ defmodule Formata.XML.XSLT.Runtime do
       variables: %{},
       resolve_variable: &global/3,
       depth: 0,
+      current_rule: nil,
+      lookup_key: &Keys.lookup/4,
       mode: nil
     }
 
+    state = Keys.build(program.keys, ctx, state)
     {dispatch, state} = rules(program.patterns, ctx, state)
     definitions = Map.new(program.globals, fn {key, tag, default} -> {key, {tag, default}} end)
 
@@ -69,7 +72,16 @@ defmodule Formata.XML.XSLT.Runtime do
         {tag, default} = Map.fetch!(state.pending_globals, key)
         stack = state.evaluating
         state = Budget.charge(%{state | evaluating: MapSet.put(stack, key)})
-        global_context = %{ctx | id: 0, position: 1, size: 1, mode: nil, variables: state.globals}
+
+        global_context = %{
+          Map.delete(ctx, :current)
+          | current_rule: nil,
+            id: 0,
+            position: 1,
+            size: 1,
+            mode: nil,
+            variables: state.globals
+        }
 
         {value, state} =
           case {tag, Map.fetch(state.limits.params, key)} do
@@ -84,20 +96,40 @@ defmodule Formata.XML.XSLT.Runtime do
   # Match once per pattern, including its predicates. Install higher
   # priority rules first, breaking ties in reverse declaration order.
   defp rules(patterns, ctx, state) do
-    Enum.reduce(patterns, {%{}, state}, fn {_, mode, query, template}, {rules, state} ->
+    Enum.reduce(patterns, {%{}, state}, fn {{rank, _}, mode, query, {first, template}},
+                                           {rules, state} ->
       {ids, state} = Evaluator.eval(query, ctx, state)
       state = Budget.charge(state, length(ids))
-      {Enum.reduce(ids, rules, &Map.put_new(&2, {mode, &1}, template)), state}
+      entry = {first, rank, template}
+
+      rules =
+        Enum.reduce(ids, rules, fn id, acc ->
+          Map.update(acc, {mode, id}, [entry], fn
+            [{_, ^rank, _} | _] = entries -> entries
+            entries -> [entry | entries]
+          end)
+        end)
+
+      {rules, state}
     end)
   end
 
   defp dispatch(ctx, params, state) do
-    case Map.fetch(state.rules, {ctx.mode, ctx.id}) do
-      {:ok, template} ->
-        invoke(template, ctx, params, state)
+    dispatch(ctx, params, state, 0, :all)
+  end
 
-      :error ->
-        ctx = enter(ctx, state)
+  defp dispatch(ctx, params, state, low, high) do
+    entries = Map.get(state.rules, {ctx.mode, ctx.id}, [])
+    state = Budget.charge(state, length(entries))
+
+    case Enum.find(Enum.reverse(entries), fn {_, rank, _} ->
+           rank >= low and (high == :all or rank < high)
+         end) do
+      {first, rank, template} ->
+        invoke(template, %{ctx | current_rule: {first, rank}}, params, state)
+
+      nil ->
+        ctx = enter(%{ctx | current_rule: nil}, state)
 
         case Index.node_at(ctx.index, ctx.id) do
           node when is_struct(node, Document) or is_struct(node, Element) ->
@@ -183,9 +215,18 @@ defmodule Formata.XML.XSLT.Runtime do
 
   defp execute(text, _, state) when is_binary(text), do: Result.emit(state, text)
 
-  defp execute({:literal, name, ns, attrs, body}, ctx, state) do
+  defp execute(:apply_imports, %{current_rule: nil}, _),
+    do: XSLT.fail(:invalid_context, "apply-imports requires a current template rule")
+
+  defp execute(:apply_imports, %{current_rule: {first, rank}} = ctx, state),
+    do: dispatch(ctx, %{}, state, first, rank)
+
+  defp execute({:number, spec}, ctx, state), do: Number.execute(spec, ctx, state, &avt/3)
+
+  defp execute({:literal, name, ns, uses, attrs, body}, ctx, state) do
     parent = state.frame
     state = Result.open(state, name, ns)
+    state = AttributeSets.emit(uses, ctx, state, &run/3)
 
     state =
       Enum.reduce(attrs, state, fn {name, parts}, state ->
@@ -196,14 +237,15 @@ defmodule Formata.XML.XSLT.Runtime do
     Result.close(run(body, ctx, state), parent)
   end
 
-  defp execute({:dynamic, kind, parts, ns, scope, body}, ctx, state) do
+  defp execute({:dynamic, kind, parts, ns, scope, uses, body}, ctx, state) do
     {raw, state} = avt(parts, ctx, state)
     {uri, state} = if ns, do: avt(ns, ctx, state), else: {nil, state}
     name = Expression.name(raw, kind, uri, scope)
 
     if kind == :element do
       parent = state.frame
-      Result.close(run(body, ctx, Result.open(state, name, %{})), parent)
+      state = AttributeSets.emit(uses, ctx, Result.open(state, name, %{}), &run/3)
+      Result.close(run(body, ctx, state), parent)
     else
       {value, state} = text(body, ctx, state)
       Result.attribute(state, name, value)
@@ -247,7 +289,7 @@ defmodule Formata.XML.XSLT.Runtime do
 
   defp execute({:each, expr, sort, body}, ctx, state) do
     {ids, state} = selection(expr, sort, ctx, state)
-    each(ids, ctx, state, &run(body, &1, &2))
+    each(ids, %{ctx | current_rule: nil}, state, &run(body, &1, &2))
   end
 
   defp execute({:apply, expr, sort, mode, args}, ctx, state) do
@@ -351,6 +393,13 @@ defmodule Formata.XML.XSLT.Runtime do
         parent = state.frame
         state = Result.open(state, name, ns)
         state = if body == :deep, do: attributes(attrs, state), else: state
+
+        state =
+          case body do
+            :deep -> state
+            {uses, _} -> AttributeSets.emit(uses, ctx, state, &run/3)
+          end
+
         Result.close(copy_children(id, body, ctx, state), parent)
 
       %Attribute{name: name, value: value} ->
@@ -369,7 +418,7 @@ defmodule Formata.XML.XSLT.Runtime do
     Enum.reduce(ids, state, &copy(&1, :deep, ctx, &2))
   end
 
-  defp copy_children(_, body, ctx, state), do: run(body, ctx, state)
+  defp copy_children(_, {_, body}, ctx, state), do: run(body, ctx, state)
 
   defp attributes(attrs, state),
     do: Enum.reduce(attrs, state, &Result.attribute(&2, &1.name, &1.value))
@@ -399,13 +448,11 @@ defmodule Formata.XML.XSLT.Runtime do
 
     uri = el.name.uri
 
-    strip =
-      not preserve and
-        Map.get(
-          rules,
-          {uri, el.name.local},
-          Map.get(rules, {uri, :any}, Map.get(rules, :any, false))
-        )
+    {_, strip?} =
+      Enum.map([{uri, el.name.local}, {uri, :any}, :any], &Map.get(rules, &1, {-1, false}))
+      |> Enum.max_by(&elem(&1, 0))
+
+    strip = not preserve and strip?
 
     children =
       Enum.flat_map(Compiler.coalesce(el.children), fn

@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.13.0"}
+    {:formata, "~> 0.14.0"}
   ]
 end
 ```
@@ -560,7 +560,9 @@ iex> Formata.XML.transform(source, program, params: %{"min" => 3})
 
 Use `Formata.XML.XSLT.transform_to_document/3` to query or validate the
 result tree directly. This subset produces XML with a single root element.
-Imports, includes, external documents and extension functions are unsupported.
+Imports and includes require a caller-supplied resolver at compile time.
+Stylesheets support keys, numbering and attribute sets. External document
+access through `document()` and extension functions remain disabled.
 See the [XSLT guide](docs/xslt.md) for supported instructions and limits.
 
 ### Canonical XML

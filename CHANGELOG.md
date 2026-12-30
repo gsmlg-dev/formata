@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
+### Added
+
+- XSLT imports, includes and `xsl:apply-imports` with an explicit compile-time
+  resolver, precedence ordering, cycle detection and document limits.
+- Per-source `xsl:key` indexes, `key()`, `current()`, attribute sets and
+  single, multiple and document-wide numbering.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added

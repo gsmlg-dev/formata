@@ -360,7 +360,7 @@ defmodule Formata.XML.XSLTTest do
           [params: %{"x" => ["not a scalar"]}],
           [params: %{"x" => <<255>>}],
           [params: %{"x" => 1, {nil, "x"} => 2}],
-          [resolver: fn _ -> raise "unexpected fetch" end]
+          [resolver: :invalid]
         ] do
       assert {:error, [%Formata.Error{}]} = XSLT.transform("<r/>", style, opts)
     end

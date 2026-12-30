@@ -8,7 +8,7 @@ defmodule Formata.XML.XSLT.Expression do
     if byte_size(text) > 16_384,
       do: XSLT.fail(:limit_exceeded, "XSLT expression exceeds 16,384 bytes")
 
-    case Parser.parse(text, context.scope, 64) do
+    case Parser.parse(text, context.scope, 64, :xslt) do
       {:ok, expression} ->
         check_variables(expression, context)
         expression
@@ -17,6 +17,12 @@ defmodule Formata.XML.XSLT.Expression do
         XSLT.fail(error.code, "invalid XPath in stylesheet: " <> error.message, %{xpath: error})
     end
   end
+
+  defp check_variables({:key, _, _}, %{defining_key: true}),
+    do: XSLT.fail(:invalid_stylesheet, "key() is forbidden in a key declaration")
+
+  defp check_variables(:current, %{pattern: true}),
+    do: XSLT.fail(:invalid_pattern, "current() is forbidden in a match pattern")
 
   defp check_variables({:var, name}, ctx) do
     unless MapSet.member?(ctx.locals, name) or MapSet.member?(ctx.globals, name),
@@ -34,7 +40,9 @@ defmodule Formata.XML.XSLT.Expression do
   # Match the union branches independently. Each branch has its own default
   # priority. Relative patterns can start at any parent in the document.
   def patterns(text, ctx) do
-    ast = parse(text, %{ctx | globals: MapSet.new(), locals: MapSet.new()})
+    ast =
+      parse(text, Map.merge(ctx, %{globals: MapSet.new(), locals: MapSet.new(), pattern: true}))
+
     # The XPath parser erases parentheses and normalizes // to a step.
     # XSLT patterns allow the abbreviation but forbid an explicit axis
     # of this kind and grouping parentheses outside of predicates.
@@ -50,6 +58,9 @@ defmodule Formata.XML.XSLT.Expression do
   defp check_tokens([{{:name, nil, "descendant-or-self"}, _}, {"::", _} | _], 0),
     do: invalid_pattern()
 
+  defp check_tokens([{{:name, nil, kind}, _}, {"(", _} | rest], 0) when kind in ["id", "key"],
+    do: check_tokens(rest, 0)
+
   defp check_tokens([{{:name, nil, kind}, _}, {"(", _} | rest], 0)
        when kind in ~w(node text comment processing-instruction), do: check_tokens(rest, 0)
 
@@ -58,7 +69,14 @@ defmodule Formata.XML.XSLT.Expression do
 
   defp branches({:binary, "|", a, b}, acc), do: branches(a, branches(b, acc))
 
-  defp branches({:path, base, steps} = path, acc) when base in [:root, :context] do
+  defp branches({:key, _, [name, value]} = base, acc) when is_binary(name) and is_binary(value),
+    do: [{base, 0.5} | acc]
+
+  defp branches({:call, "id", [id]} = base, acc) when is_binary(id), do: [{base, 0.5} | acc]
+
+  defp branches({:path, base, steps} = path, acc) do
+    unless base in [:root, :context], do: branches(base, [])
+
     Enum.each(steps, fn
       {axis, _, _} when axis in [:child, :attribute] -> :ok
       {:descendant_or_self, :node, []} -> :ok
