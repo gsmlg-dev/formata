@@ -1,8 +1,9 @@
 defmodule Formata.Schema.XMLSchema.Simple do
   @moduledoc false
 
-  alias Formata.Schema.XMLSchema.{Names, Pattern}
+  alias Formata.Schema.XMLSchema.{Names, Node, Pattern}
   alias Formata.Schema.XMLSchema.Simple.{Calendar, Numbers}
+  alias Formata.XML.Namespaces
 
   # Keep lexical and value-space constraints separate. Parsed values are
   # internal equality keys, never replacements for the original XML text.
@@ -58,6 +59,12 @@ defmodule Formata.Schema.XMLSchema.Simple do
       name in @strings ->
         {:ok, %{type | family: :string}}
 
+      name == "QName" ->
+        {:ok, %{type | family: :qname}}
+
+      name == "NOTATION" ->
+        {:ok, %{type | family: :notation}}
+
       name == "anyURI" ->
         {:ok, %{type | family: :uri}}
 
@@ -86,26 +93,43 @@ defmodule Formata.Schema.XMLSchema.Simple do
     end
   end
 
+  # Direct NOTATION declarations require an enumeration (XSD 1.0 Part 2 §3.2.19).
+  def needs_enumeration?(%{family: :notation, facets: f}), do: not Map.has_key?(f, "enumeration")
+  def needs_enumeration?(%{simple: simple}), do: needs_enumeration?(simple)
+  def needs_enumeration?(_), do: false
+
+  # A list or union can refer to the primitive NOTATION as a member.
+  # Its value space is bounded by the declarations, including during
+  # enumeration parsing. Do not copy the schema registry into a type.
+  defp member_type(type, notations) do
+    if needs_enumeration?(type), do: put(type, :notations, notations), else: type
+  end
+
   @spec list(t) :: {:ok, t} | failure
-  def list(%__MODULE__{contains_list: false, family: f} = item) when f != :any do
+  @spec list(t, MapSet.t()) :: {:ok, t} | failure
+  def list(item, notations \\ MapSet.new())
+
+  def list(%__MODULE__{contains_list: false, family: f} = item, notations) when f != :any do
     bounded(%__MODULE__{
       name: "list",
       family: :list,
-      members: [item],
+      members: [member_type(item, notations)],
       cost: item.cost + 1,
       contains_list: true
     })
   end
 
-  def list(_), do: {:error, :invalid_type, "list items must be atomic or unions of atomic types"}
+  def list(_, _),
+    do: {:error, :invalid_type, "list items must be atomic or unions of atomic types"}
 
   @spec union([t]) :: {:ok, t} | failure
-  def union(types) do
+  @spec union([t], MapSet.t()) :: {:ok, t} | failure
+  def union(types, notations \\ MapSet.new()) do
     if types != [] and Enum.all?(types, &match?(%__MODULE__{family: f} when f != :any, &1)) do
       bounded(%__MODULE__{
         name: "union",
         family: :union,
-        members: types,
+        members: Enum.map(types, &member_type(&1, notations)),
         whitespace: :preserve,
         cost: Enum.reduce(types, 1, &(&1.cost + &2)),
         contains_list: Enum.any?(types, & &1.contains_list)
@@ -120,7 +144,8 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   defp bounded(type), do: {:ok, type}
 
-  @spec restrict(t, [{binary, binary}]) :: {:ok, t} | failure
+  @type facet :: {binary, binary | {binary, map, map}}
+  @spec restrict(t, [facet]) :: {:ok, t} | failure
   def restrict(%{family: :any}, _),
     do: {:error, :invalid_type, "cannot derive a restriction from xs:anySimpleType"}
 
@@ -155,7 +180,10 @@ defmodule Formata.Schema.XMLSchema.Simple do
   defp allowed?(:union, name), do: name in ["pattern", "enumeration"]
   defp allowed?(:boolean, name), do: name in ["whiteSpace", "pattern"]
   defp allowed?(_, name) when name in @common, do: true
-  defp allowed?(family, name) when name in @lengths, do: family in [:string, :uri, :binary, :list]
+
+  defp allowed?(family, name) when name in @lengths,
+    do: family in [:string, :uri, :binary, :list, :qname, :notation]
+
   defp allowed?(family, name) when name in @digits, do: family in [:integer, :decimal]
 
   defp allowed?(family, name) when name in @bounds,
@@ -243,8 +271,27 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   defp put(type, key, value), do: %{type | facets: Map.put(type.facets, key, value)}
 
-  defp base_value!(base, raw, name) do
-    case parse(base, raw) do
+  # Each enumeration can introduce its own namespace bindings. NOTATION
+  # references a schema declaration. Ordinary QName values can use any URI.
+  defp base_value!(%{family: :notation} = base, {raw, node, registry}, "enumeration") do
+    name = Node.qname(node, collapse(raw))
+
+    unless Map.has_key?(registry, {:notation, name}),
+      do: Node.fail(node, :unresolved_reference, "unknown notation", %{name: name})
+
+    scope =
+      if node.context.adopt,
+        do: Map.put_new(node.scope, nil, node.context.adopt),
+        else: node.scope
+
+    base_value!(base, raw, "enumeration", scope)
+  end
+
+  defp base_value!(base, {raw, node, _}, name), do: base_value!(base, raw, name, node.scope)
+  defp base_value!(base, raw, name), do: base_value!(base, raw, name, Namespaces.initial())
+
+  defp base_value!(base, raw, name, scope) do
+    case parse(base, raw, scope) do
       {:ok, key} -> key
       {:error, :limit_exceeded, _} = error -> throw({__MODULE__, error})
       _ -> invalid("#{name} is outside the base value space")
@@ -274,7 +321,8 @@ defmodule Formata.Schema.XMLSchema.Simple do
   end
 
   @spec parse(t, binary) :: {:ok, term} | failure
-  def parse(type, s) when is_binary(s) do
+  @spec parse(t, binary, Namespaces.scope()) :: {:ok, term} | failure
+  def parse(type, s, scope \\ Namespaces.initial()) when is_binary(s) do
     if (byte_size(s) + 1) * type.cost > @max_bytes,
       do: fail(:limit_exceeded, "XSD simple value exceeds the 64 MiB work budget")
 
@@ -285,7 +333,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
         :replace -> for <<c <- s>>, into: "", do: <<if(c in [9, 10, 13], do: 32, else: c)>>
       end
 
-    case lexical(type, text) do
+    case lexical(type, text, scope) do
       {:ok, value} ->
         Enum.each(type.patterns, &match_pattern(&1, text))
         check_facets(type, value, text)
@@ -323,12 +371,21 @@ defmodule Formata.Schema.XMLSchema.Simple do
     end
   end
 
+  defp lexical(%{family: family}, text, scope) when family in [:qname, :notation] do
+    case Node.expand(text, scope) do
+      {:ok, {namespace, local}} -> {:ok, {family, namespace, local}}
+      :error -> :error
+    end
+  end
+
+  defp lexical(%{family: :list, members: [item]}, s, scope), do: items(item, s, [], 0, scope)
+  defp lexical(%{family: :union, members: members}, s, scope), do: member(members, s, scope)
+  defp lexical(type, text, _), do: lexical(type, text)
+
   defp lexical(%{family: :integer}, s), do: Numbers.decimal(s, true)
   defp lexical(%{family: :decimal}, s), do: Numbers.decimal(s, false)
   defp lexical(%{family: :calendar, name: name}, s), do: Calendar.parse(name, s)
   defp lexical(%{family: :ieee, name: name}, s), do: Numbers.ieee(name, s)
-  defp lexical(%{family: :list, members: [item]}, s), do: items(item, s, [], 0)
-  defp lexical(%{family: :union, members: members}, s), do: member(members, s)
   defp lexical(%{name: "boolean"}, s) when s in ["true", "1"], do: {:ok, true}
   defp lexical(%{name: "boolean"}, s) when s in ["false", "0"], do: {:ok, false}
   defp lexical(%{name: "boolean"}, _), do: :error
@@ -383,36 +440,44 @@ defmodule Formata.Schema.XMLSchema.Simple do
   defp binary({:ok, bytes}, kind), do: {:ok, {kind, bytes}}
   defp binary(:error, _), do: :error
 
-  defp member([], _), do: :error
+  defp member([], _, _), do: :error
 
-  defp member([type | rest], s) do
-    case parse(type, s) do
+  defp member([type | rest], s, scope) do
+    case parse(type, s, scope) do
       {:error, :limit_exceeded, _} = error -> error
-      {:error, _, _} -> member(rest, s)
+      {:error, _, _} -> member(rest, s, scope)
       ok -> ok
     end
   end
 
-  defp items(_, "", acc, _), do: {:ok, Enum.reverse(acc)}
-  defp items(_, _, _, @max_items), do: fail(:limit_exceeded, "XSD list exceeds 65536 items")
+  defp items(_, "", acc, _, _), do: {:ok, Enum.reverse(acc)}
+  defp items(_, _, _, @max_items, _), do: fail(:limit_exceeded, "XSD list exceeds 65536 items")
 
-  defp items(type, s, acc, count) do
+  defp items(type, s, acc, count, scope) do
     {head, tail} =
       case :binary.split(s, " ") do
         [a, b] -> {a, b}
         [a] -> {a, ""}
       end
 
-    with {:ok, value} <- parse(type, head), do: items(type, tail, [value | acc], count + 1)
+    with {:ok, value} <- parse(type, head, scope),
+         do: items(type, tail, [value | acc], count + 1, scope)
   end
 
   defp check_facets(%{facets: f}, _, _) when map_size(f) == 0, do: :ok
 
   defp check_facets(%{facets: f, family: family}, value, s) do
+    if f[:notations] do
+      {:notation, ns, local} = value
+      unless MapSet.member?(f.notations, {ns, local}), do: fail(:type, "undeclared notation")
+    end
+
     if f["enumeration"] && not MapSet.member?(f["enumeration"], value),
       do: fail(:enumeration, "value is outside the enumeration")
 
-    if f["length"] || f["minLength"] || f["maxLength"] do
+    # XSD 1.0 Part 2 §§4.3.1–3 makes every QName and NOTATION value
+    # facet-valid for length, minLength and maxLength.
+    if family not in [:qname, :notation] and (f["length"] || f["minLength"] || f["maxLength"]) do
       n =
         case family do
           :binary -> byte_size(elem(value, 1))

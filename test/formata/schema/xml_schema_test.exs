@@ -238,6 +238,7 @@ defmodule Formata.Schema.XMLSchemaTest do
 
     for component <- [
           ~s(<xs:import namespace="urn:other" schemaLocation="https://example.invalid/other.xsd"/>),
+          ~s(<xs:redefine schemaLocation="other.xsd"/>),
           ~s(<xs:include schemaLocation="file:///example.invalid/other.xsd"/>)
         ] do
       assert {:error, [%Error{kind: :schema, code: :resolver_required}]} =
@@ -245,7 +246,6 @@ defmodule Formata.Schema.XMLSchemaTest do
     end
 
     for component <- [
-          ~s(<xs:redefine schemaLocation="other.xsd"/>),
           ~s|<xs:complexType name="T"><xs:assert test="false()"/></xs:complexType>|,
           ~s(<xs:element name="r"><xs:alternative type="xs:int"/></xs:element>)
         ] do

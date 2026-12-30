@@ -3,14 +3,20 @@ defmodule XSDConformance do
   alias Formata.{Error, Schema, XML}
 
   @sha256 "902176b25e4111cf96b08663107521a4992e8ea67aad6b815592a6a5b4b9ea06"
-  @selection "dd8e650573dd5c605f12ab588923113cd25a7bac7ca2709bd422aea9a2cee161"
+  @original_selection "dd8e650573dd5c605f12ab588923113cd25a7bac7ca2709bd422aea9a2cee161"
   @base "https://suite.invalid/xmlschema2006-11-06/"
-  @catalogs ~w(
+  @original ~w(
     sunMeta/CType.testSet sunMeta/IdConstrDefs.testSet
     sunMeta/Schema.testSet sunMeta/Wildcard.testSet
     msMeta/ComplexType_w3c.xml msMeta/IdentityConstraint_w3c.xml
     msMeta/Schema_w3c.xml msMeta/Wildcards_w3c.xml
   )
+  @added ~w(
+    sunMeta/ElemDecl.testSet sunMeta/Notation.testSet
+    msMeta/Element_w3c.xml msMeta/Notations_w3c.xml msMeta/Regex_w3c.xml
+  )
+  @added_selection "9e048724487ea5376b62257a9c598e7e81fdcc213b542289eb2aa35e13e227f5"
+  @catalogs @original ++ @added
   @ns "http://www.w3.org/XML/2004/xml-schema-test-suite/"
   @href {"http://www.w3.org/1999/xlink", "href"}
   @baseline Path.join(__DIR__, "fixtures/xsd-gaps.txt")
@@ -22,12 +28,13 @@ defmodule XSDConformance do
     ambiguous_content duplicate_declaration invalid_derivation
     invalid_identity_constraint invalid_identity_xpath invalid_import
     invalid_name invalid_schema missing_attribute namespace_mismatch
-    namespace_not_imported unresolved_reference
+    namespace_not_imported unresolved_reference invalid_pattern invalid_qname
+    pattern reference_cycle type
   )a
   @instance_errors ~w(
-    abstract_type duplicate_key duplicate_unique fixed invalid_identity_field
+    abstract_element abstract_type duplicate_id duplicate_key duplicate_unique fixed invalid_identity_field
     invalid_xsi_type missing_element missing_key multiple_identity_fields
-    required type unexpected_attribute unexpected_element unexpected_text
+    max_exclusive min_inclusive nil_content not_nillable pattern required type unexpected_attribute unexpected_element unexpected_text
     unknown_element unresolved_idref unresolved_keyref
   )a
 
@@ -39,10 +46,15 @@ defmodule XSDConformance do
 
     [archive] = paths
     files = resources(archive)
-    groups = Enum.flat_map(@catalogs, &groups(&1, files))
-    verify_selection(groups)
+    original = Enum.flat_map(@original, &groups(&1, files))
+    added = Enum.flat_map(@added, &groups(&1, files))
+    :erlang.garbage_collect()
+    verify_selection(original, 2_562, @original_selection)
+    verify_selection(added, 4_572, @added_selection)
 
-    results = Enum.flat_map(groups, &evaluate(&1, files))
+    results =
+      run_profile("0.9 catalogs", original, files) ++ run_profile("0.10 additions", added, files)
+
     gaps = Enum.reject(results, &match?({_, _, :pass}, &1))
     lines = Enum.sort(for {id, expected, status} <- gaps, do: "#{id} #{expected} #{status}")
 
@@ -82,6 +94,13 @@ defmodule XSDConformance do
     if opts[:strict] && gaps != [], do: System.halt(1)
   end
 
+  defp run_profile(name, groups, files) do
+    results = Enum.flat_map(groups, &evaluate(&1, files))
+    matched = Enum.count(results, &match?({_, _, :pass}, &1))
+    IO.puts(:stderr, "#{name}  #{matched}/#{length(results)} matched")
+    results
+  end
+
   # No extraction on disk. Every resolver lookup is an exact key in this map,
   # even for tests containing absolute file or HTTP schema locations.
   defp resources(path) do
@@ -90,13 +109,64 @@ defmodule XSDConformance do
     if File.stat!(path).size != 4_367_182, do: raise("Expected W3C xsts-2007-06-20.tar.gz")
     bytes = File.read!(path)
     if digest(bytes) != @sha256, do: raise("Expected W3C xsts-2007-06-20.tar.gz")
-    {:ok, files} = :erl_tar.extract({:binary, bytes}, [:compressed, :memory])
+    z = :zlib.open()
 
-    for {path, contents} <- files,
-        "xmlschema2006-11-06/" <> name <- [List.to_string(path)],
-        String.starts_with?(name, ["sunData/", "msData/"]) or name in @catalogs,
-        into: %{},
-        do: {@base <> name, contents}
+    try do
+      :ok = :zlib.inflateInit(z, 31)
+      files = inflate(z, bytes, {"", nil, %{}})
+      :ok = :zlib.inflateEnd(z)
+      files
+    after
+      :zlib.close(z)
+    end
+  end
+
+  # Only this checksum-pinned archive is accepted. Its gzip stream contains
+  # regular files, directories and GNU long names. Consume complete records
+  # in chunks to avoid retaining the entire uncompressed suite in memory.
+  defp inflate(z, data, state) do
+    {status, chunks} = :zlib.safeInflate(z, data)
+    {buffer, name, files} = state
+    next = records(IO.iodata_to_binary([buffer, chunks]), name, files)
+
+    case {status, next} do
+      {:continue, _} -> inflate(z, "", next)
+      {:finished, {"", nil, result}} -> result
+    end
+  end
+
+  defp records(<<0::4096, rest::binary>>, nil, files), do: records(rest, nil, files)
+
+  defp records(
+         <<raw::binary-size(100), _::binary-size(24), size::binary-size(12), _::binary-size(20),
+           kind, _::binary-size(355), rest::binary>> = buffer,
+         name,
+         files
+       ) do
+    length = size |> field() |> String.to_integer(8)
+    padding = rem(512 - rem(length, 512), 512)
+
+    case rest do
+      <<body::binary-size(^length), _::binary-size(^padding), tail::binary>> ->
+        case kind do
+          ?5 -> records(tail, nil, files)
+          ?L -> records(tail, field(body), files)
+          ?0 -> records(tail, nil, keep(files, name || field(raw), body))
+        end
+
+      _ ->
+        {buffer, name, files}
+    end
+  end
+
+  defp records(buffer, name, files), do: {buffer, name, files}
+
+  defp field(bytes), do: hd(:binary.split(bytes, <<0>>))
+
+  defp keep(files, "xmlschema2006-11-06/" <> name, contents) do
+    if String.starts_with?(name, ["sunData/", "msData/"]) or name in @catalogs,
+      do: Map.put(files, @base <> name, :binary.copy(contents)),
+      else: files
   end
 
   defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
@@ -105,7 +175,7 @@ defmodule XSDConformance do
     uri = @base <> catalog
     [vendor, file] = Path.split(catalog)
     set = String.trim_trailing(vendor, "Meta") <> "." <> hd(String.split(file, ["_", "."]))
-    {:ok, doc} = XML.decode(Map.fetch!(files, uri))
+    {:ok, doc} = XML.decode(Map.fetch!(files, uri), max_nodes: 300_000)
 
     for group <- nodes(doc, "testGroup"),
         [schema] <- [nodes(group, "schemaTest")],
@@ -139,13 +209,13 @@ defmodule XSDConformance do
 
   # Independent fingerprint of every catalog/group[/instance] and its verdict.
   # A broken catalog filter must not silently reduce the number of tests.
-  defp verify_selection(groups) do
+  defp verify_selection(groups, count, fingerprint) do
     ids =
       for {schema, tests} <- groups,
           {id, expected, _} <- [schema | tests],
           do: "#{id} #{expected}\n"
 
-    unless length(ids) == 2_562 and digest(Enum.sort(ids)) == @selection,
+    unless length(ids) == count and digest(Enum.sort(ids)) == fingerprint,
       do: raise("Unexpected XSD catalog selection")
   end
 
@@ -157,6 +227,11 @@ defmodule XSDConformance do
       end
     end
 
+    # The largest regex fixtures produce over 100,000 XML nodes. Reclaim
+    # earlier trees before decoding another large document.
+    if Enum.any?(instances, fn {_, _, input} -> byte_size(Map.fetch!(files, input)) > 100_000 end),
+       do: :erlang.garbage_collect()
+
     result = Schema.xml_schema(Map.fetch!(files, uri), base_uri: uri, resolver: resolver)
 
     checks =
@@ -164,8 +239,11 @@ defmodule XSDConformance do
         xml = Map.fetch!(files, input)
 
         case result do
-          {:ok, schema} -> assess(name, verdict, Formata.validate(xml, schema))
-          {:error, [_ | _]} -> {name, verdict, :blocked}
+          {:ok, schema} ->
+            assess(name, verdict, Formata.validate(xml, schema, max_nodes: 120_000))
+
+          {:error, [_ | _]} ->
+            {name, verdict, :blocked}
         end
       end
 

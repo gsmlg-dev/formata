@@ -19,27 +19,33 @@ defmodule Formata.Schema.XMLSchema do
   * Local and global declarations, named or anonymous types, forward and
     recursive element references, qualified and unqualified names.
   * Simple restrictions, lists, unions, enumeration, length, whitespace,
-    digit and range facets, and XML Schema patterns including class subtraction.
+    digit and range facets, and XML Schema patterns including class subtraction
+    and Unicode block escapes such as `\\p{IsGreek}` and `\\P{IsBasicLatin}`.
+  * `xs:QName` and enumerated `xs:NOTATION` values. Prefix bindings come
+    from the element containing the value. Comparisons use expanded names.
+    Declare notations with `xs:notation`. Identifiers are never fetched.
   * Sequences, choices, all groups, named groups, attribute groups, mixed
     content and namespace wildcards with strict, lax or skipped assessment.
   * Simple and complex content extensions, restrictions on compatible
     particles and attributes, abstract declarations, `block`, `final`,
     `xsi:nil` and derived `xsi:type`. The root needs a global declaration.
+  * Transitive substitution groups for global element references. A matching
+    member uses its own declaration and occupies the head's position in the
+    content model, including in an `xs:all` group.
   * `xs:key`, `xs:unique` and `xs:keyref` with the XSD selector and field
     XPath subset. Prefixes use the schema's bindings. Unprefixed paths
     select names without a namespace. Predicates and functions are invalid.
   * Document-wide `xs:ID`, `xs:IDREF` and `xs:IDREFS` checks. Defaulted
     attributes participate in comparisons without changing the input.
 
-  Unsupported features include `xs:redefine`, substitution groups, XSD 1.1
-  assertions, QName, NOTATION and entity value types, and Unicode block
-  escapes in patterns. Particle restriction checks are conservative and
-  can reject equivalent models with different group structures.
+  Entity value types and XSD 1.1 assertions remain unsupported. Particle
+  restriction checks are conservative and can reject equivalent models
+  with different group structures or restrictions to abstract members.
 
   ## Composing schemas
 
-  Supply a one-argument `:resolver` when compiling schemas with `xs:include`
-  or `xs:import`. It receives a request map and returns `{:ok, source}`
+  Supply a one-argument `:resolver` when compiling schemas with `xs:include`,
+  `xs:import` or `xs:redefine`. It receives a request map and returns `{:ok, source}`
   or `{:error, reason}`. The source may be XML text, a document or an
   element. All locations are untrusted input. Prefer a closed catalog.
 
@@ -56,8 +62,8 @@ defmodule Formata.Schema.XMLSchema do
       iex> Formata.validate("<n>42</n>", s)
       :ok
 
-  Request fields are `:kind` (`:include` or `:import`), `:namespace` (the
-  expected target namespace), `:base_uri` (the referring document),
+  Request fields are `:kind` (`:include`, `:import` or `:redefine`),
+  `:namespace` (the expected target namespace), `:base_uri` (the referring document),
   `:location` (the schema location) and `:uri` (the resolved identifier).
   Both location fields are `nil` for imports without a location. Resolve
   those by namespace. A missing namespace is represented by `nil`.
@@ -66,6 +72,11 @@ defmodule Formata.Schema.XMLSchema do
   implicit file or network access. Resolution runs once per identifier
   during compilation. The compiled schema omits the callback and ignores
   instance schema location hints.
+
+  `xs:redefine` can replace named simple types, complex types, model groups
+  and attribute groups. A type must derive from its previous definition.
+  A group can refer to the previous definition once or restrict it.
+  Conflicting independent redefinitions of one component are rejected.
 
   ## Errors and limits
 
@@ -96,8 +107,9 @@ defmodule Formata.Schema.XMLSchema do
   `:resolver` and `:base_uri` control composition as described above.
   `:max_documents` (64) counts the root and each distinct document and
   effective namespace pair. `:max_components` (100,000) bounds declarations,
-  content models, identity paths, facets and compiled pattern states.
-  `:max_derivation_depth` (64) bounds type and group dependencies.
+  content models, substitution group expansion, identity paths, facets and
+  compiled pattern states. `:max_derivation_depth` (64) bounds type and
+  group dependencies and substitution group affiliation chains.
   """
   @spec compile(input, keyword) :: {:ok, Schema.t()} | {:error, [Error.t(), ...]}
   def compile(source, opts \\ []) do

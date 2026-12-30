@@ -8,7 +8,10 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     IDs,
     Model,
     Node,
+    Notation,
+    Redefine,
     Simple,
+    Substitution,
     Wildcard
   }
 
@@ -25,6 +28,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
 
     env = %{
       identities: %{},
+      notations: MapSet.new(for {{:notation, name}, _} <- registry, do: name),
       restrictions: [],
       registry: registry,
       cache: %{},
@@ -33,18 +37,33 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       dependency_depth: 0,
       limits: limits,
       pending: [],
+      element_types: %{},
       remaining: limits.max_components
     }
 
-    # Compilation is eager even for unreachable declarations. Type derivation
-    # follows dependencies, while element recursion stays as a symbolic link.
+    # The first pass resolves types even for recursive elements. If any
+    # substitutions are legal, rebuild particle indexes with the final set of
+    # names, so determinism and restriction checks see the same set as validation.
+    affiliated = Enum.any?(items, &Map.has_key?(&1.attrs, "substitutionGroup"))
+    first = compile_items(items, env, if(affiliated, do: nil, else: %{}))
+
     env =
-      Enum.reduce(items, env, fn
-        node, env -> elem(lookup(key(node, node.context.target), node, env), 1)
-      end)
+      if affiliated do
+        {groups, left} = Substitution.groups(first.cache, first.remaining)
+        types = for {{:element, name}, decl} <- first.cache, into: %{}, do: {name, decl.identity}
+
+        compile_items(
+          items,
+          %{env | element_types: types, remaining: env.remaining - (first.remaining - left)},
+          groups
+        )
+      else
+        first
+      end
 
     Enum.each(env.pending, fn decl -> check_constraint(decl, env.cache) end)
     Identity.check(env.identities)
+    Redefine.check(items, env.cache)
 
     Enum.each(env.restrictions, fn {node, type, base} ->
       Derivation.check(node, type, base, env.cache)
@@ -56,6 +75,12 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {:ok, cache}
   catch
     {:xsd_failure, error} -> {:error, [error]}
+  end
+
+  defp compile_items(items, env, groups) do
+    Enum.reduce(items, Map.put(env, :groups, groups), fn node, env ->
+      elem(lookup(key(node, node.context.target), node, env), 1)
+    end)
   end
 
   defp register(node, entries, target) do
@@ -75,15 +100,18 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         "attribute" -> :attribute
         "attributeGroup" -> :attribute_group
         "group" -> :group
+        "notation" -> :notation
         _ -> Node.unsupported(node)
       end
 
-    {kind, {target, Node.name(node)}}
+    {kind, Redefine.name(node, target)}
   end
 
   defp lookup({:type, {@xsd, _} = key}, node, env), do: {builtin(node, key), env}
 
   defp lookup(key, node, env) do
+    key = Redefine.reference(node, key)
+
     case Map.fetch(env.cache, key) do
       {:ok, %{depth: depth} = compiled} ->
         {compiled, %{env | dependency_depth: max(env.dependency_depth, depth)}}
@@ -95,7 +123,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         definition = fetch(env, key, node)
 
         if MapSet.member?(env.visiting, key),
-          do: Node.fail(node, :reference_cycle, "cyclic type derivation")
+          do: Node.fail(node, :reference_cycle, "cyclic schema dependency")
 
         visiting = env.visiting
         env = %{env | visiting: MapSet.put(visiting, key)}
@@ -103,6 +131,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         {value, env} =
           case key do
             {:type, _} -> type(definition, env, true)
+            {:notation, _} -> {Notation.compile(definition), charge(env, definition)}
             {:element, _} -> element(definition, env, true)
             {:attribute, _} -> attribute(definition, env, true)
             {:attribute_group, _} -> dependency(definition, env, &attribute_group/2)
@@ -166,7 +195,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
 
     identity =
       if global?,
-        do: {node.context.target, Node.name(node)},
+        do: Redefine.name(node, node.context.target),
         else: {:anonymous, node.context.target, node.path}
 
     methods =
@@ -247,7 +276,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       end
 
     Derivation.permit!(item, "list", node)
-    {unwrap(node, Simple.list(item)), env}
+    {unwrap(node, Simple.list(item, env.notations)), env}
   end
 
   defp simple_type(_, [%{tag: "union"} = node], env) do
@@ -266,7 +295,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       end)
 
     Enum.each(named ++ local, &Derivation.permit!(&1, "union", node))
-    {unwrap(node, Simple.union(named ++ local)), env}
+    {unwrap(node, Simple.union(named ++ local, env.notations)), env}
   end
 
   defp simple_type(node, _, _), do: invalid(node, "expected a restriction, list or union")
@@ -279,7 +308,11 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         if facet.tag not in @facets, do: Node.unsupported(facet)
         Node.allow(facet, ["value"])
         Node.empty(facet)
-        {facet.tag, Node.get!(facet, "value")}
+        value = Node.get!(facet, "value")
+
+        if facet.tag == "enumeration",
+          do: {facet.tag, {value, facet, env.registry}},
+          else: {facet.tag, value}
       end)
 
     env = charge(env, node, length(values))
@@ -303,10 +336,21 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     Node.allow(
       node,
       ~w(name type default fixed nillable block) ++
-        if(global?, do: ~w(abstract final), else: keys)
+        if(global?, do: ~w(abstract final substitutionGroup), else: keys)
     )
 
     name = declared_name(node, :element, global?)
+    head = if text = node.attrs["substitutionGroup"], do: Node.qname(node, text)
+
+    {parent, env} =
+      if head do
+        check_depth(MapSet.size(env.visiting), node, env)
+        {parent, env} = lookup({:element, head}, node, env)
+        check_depth(parent.affiliation_depth + 1, node, env)
+        {parent, env}
+      else
+        {nil, env}
+      end
 
     {content, ids} = Enum.split_while(Node.children(node), &(&1.tag in @types))
     for child <- ids, child.tag not in ["key", "keyref", "unique"], do: Node.unsupported(child)
@@ -315,6 +359,9 @@ defmodule Formata.Schema.XMLSchema.Compiler do
 
     {type, identity, env} =
       case {node.attrs["type"], content} do
+        {nil, []} when not is_nil(parent) ->
+          {parent.type, parent.identity, env}
+
         {nil, []} ->
           {%{kind: :any}, {@xsd, "anyType"}, env}
 
@@ -330,10 +377,11 @@ defmodule Formata.Schema.XMLSchema.Compiler do
           Node.unsupported(child)
       end
 
-    Node.methods(node, "final", ~w(extension restriction), node.context.final)
-
     decl = %{
       name: name,
+      head: head,
+      final: Node.methods(node, "final", ~w(extension restriction), node.context.final),
+      affiliation_depth: if(parent, do: parent.affiliation_depth + 1, else: 0),
       type: type,
       identity: identity,
       constraints: constraints,
@@ -342,10 +390,11 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       abstract: Node.boolean(node, "abstract"),
       nillable: Node.boolean(node, "nillable"),
       path: node.path,
-      constraint: constraint(node)
+      constraint: constraint(node),
+      value_scope: value_scope(node)
     }
 
-    env = if decl.constraint, do: %{env | pending: [decl | env.pending]}, else: env
+    env = %{env | pending: [decl | env.pending]}
     {decl, charge(env, node)}
   end
 
@@ -373,10 +422,18 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         {decl, env} = lookup({:attribute, key}, node, env)
 
         if match?({:fixed, _}, decl.constraint) and value != nil and
-             not same_fixed?(value, decl.constraint, decl.type, node),
+             not same_fixed?(value, decl, node),
            do: invalid(node, "cannot override a fixed global attribute")
 
-        {%{decl | constraint: value || decl.constraint, path: node.path, use: use}, env}
+        scope = if value, do: node.scope, else: decl.value_scope
+
+        {%{
+           decl
+           | constraint: value || decl.constraint,
+             value_scope: scope,
+             path: node.path,
+             use: use
+         }, env}
       else
         Node.allow(node, ~w(name type fixed default) ++ local)
         name = declared_name(node, :attribute, global?)
@@ -390,7 +447,14 @@ defmodule Formata.Schema.XMLSchema.Compiler do
             {_, [child | _]} -> Node.unsupported(child)
           end
 
-        {%{name: name, type: type, use: use, path: node.path, constraint: value}, env}
+        {%{
+           name: name,
+           type: type,
+           use: use,
+           path: node.path,
+           constraint: value,
+           value_scope: value_scope(node)
+         }, env}
       end
 
     if use != "optional" and match?({:default, _}, value),
@@ -401,10 +465,12 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {Map.merge(decl, %{typed_constraint: typed, depth: decl.type.depth}), charge(env, node)}
   end
 
-  defp same_fixed?({:fixed, a}, {:fixed, b}, type, node),
-    do: unwrap(node, Simple.parse(type, a)) == unwrap(node, Simple.parse(type, b))
+  defp value_scope(node), do: if(node.attrs["fixed"] || node.attrs["default"], do: node.scope)
 
-  defp same_fixed?(_, _, _, _), do: false
+  defp same_fixed?({:fixed, value}, decl, node),
+    do: unwrap(node, Simple.parse(decl.type, value, node.scope)) == decl.typed_constraint
+
+  defp same_fixed?(_, _, _), do: false
 
   defp constraint(node) do
     case {node.attrs["fixed"], node.attrs["default"]} do
@@ -415,18 +481,24 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     end
   end
 
-  defp check_constraint(%{constraint: nil}, _), do: nil
-
-  defp check_constraint(%{constraint: {_, value}} = decl, cache) do
+  defp check_constraint(decl, cache) do
     type = resolve(decl.type, cache)
+
+    if Simple.needs_enumeration?(type),
+      do: invalid(decl, "NOTATION declarations require an enumeration")
+
+    if decl.constraint, do: constraint_value(decl, type, elem(decl.constraint, 1))
+  end
+
+  defp constraint_value(decl, type, value) do
     if IDs.id?(type), do: invalid(decl, "ID values cannot be fixed or defaulted")
 
     case type do
       %{kind: :simple} = type ->
-        unwrap(decl, Simple.parse(type, value))
+        unwrap(decl, Simple.parse(type, value, decl.value_scope))
 
       %{kind: :complex, simple: type} when not is_nil(type) ->
-        unwrap(decl, Simple.parse(type, value))
+        unwrap(decl, Simple.parse(type, value, decl.value_scope))
 
       %{kind: :any} ->
         :ok
@@ -566,7 +638,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     env = charge(env, node, cost)
     id_count = Enum.count(attrs, fn {_, a} -> a.use != "prohibited" and IDs.id?(a.type) end)
     if id_count > 1, do: invalid(node, "only one ID attribute is allowed")
-    Model.check(model, env.registry, node)
+    if env.groups, do: Model.check(model, env.registry, node)
 
     {%{
        kind: :complex,
@@ -644,7 +716,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       [%{tag: tag} = content] when tag in @groups ->
         Node.allow(content, [])
         {model, env} = group(content, env)
-        Model.check(model, env.registry, node)
+        if env.groups, do: Model.check(model, env.registry, node)
         {model, charge(env, node, model.size)}
 
       _ ->
@@ -691,7 +763,17 @@ defmodule Formata.Schema.XMLSchema.Compiler do
               Node.empty(child)
               name = Node.qname(child, child.attrs["ref"])
               fetch(env, {:element, name}, child)
-              {%{name: name, ref: true, path: child.path}, env}
+              members = Map.get(env.groups || %{}, name, %{})
+
+              decl = %{
+                name: name,
+                ref: true,
+                path: child.path,
+                substitutes: members,
+                identity: env.element_types[name]
+              }
+
+              {decl, charge(env, child, map_size(members))}
             else
               element(child, env, false)
             end

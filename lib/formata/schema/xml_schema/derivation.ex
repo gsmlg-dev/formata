@@ -44,6 +44,8 @@ defmodule Formata.Schema.XMLSchema.Derivation do
     target = identity(base)
 
     identity(type) == target or
+      (type.kind == :simple and match?(%{family: :union, ancestors: nil}, base) and
+         "restriction" not in blocked and Enum.any?(base.members, &compatible?(type, &1, blocked))) or
       Enum.reduce_while(ancestors(type), false, fn {ancestor, method}, _ ->
         cond do
           method in blocked -> {:halt, false}
@@ -51,6 +53,28 @@ defmodule Formata.Schema.XMLSchema.Derivation do
           true -> {:cont, false}
         end
       end)
+  end
+
+  def substitutable?(type, base, blocked, cache) do
+    target = identity(base)
+
+    if identity(type) == target do
+      true
+    else
+      # Both the head type and each intermediate type contribute blocks.
+      steps = Enum.take_while(ancestors(type), fn {name, _} -> name != target end)
+
+      blocks =
+        Enum.reduce(steps, Map.get(base, :block, []) ++ blocked, fn {name, _}, acc ->
+          Map.get(cache[{:type, name}] || %{}, :block, []) ++ acc
+        end)
+
+      # A declaration of the exact member type takes no restriction
+      # step to reach that member of a union.
+      compatible?(type, base, blocks) or
+        (match?(%{family: :union, ancestors: nil}, base) and
+           Enum.any?(base.members, &compatible?(type, &1, blocks)))
+    end
   end
 
   defp identity(%{identity: id}) when not is_nil(id), do: id
@@ -88,7 +112,7 @@ defmodule Formata.Schema.XMLSchema.Derivation do
 
           unless a.use == "prohibited" or
                    (original.use != "prohibited" and compatible?(a.type, original.type, []) and
-                      fixed?(a.constraint, original.constraint, original.type)),
+                      fixed?(a, original, original.type)),
                  do: invalid(a, "incompatible attribute restriction")
       end
     end)
@@ -98,33 +122,32 @@ defmodule Formata.Schema.XMLSchema.Derivation do
       type.mixed and not base.mixed -> invalid(node, "restriction adds mixed content")
       type.model == nil and (base.model == nil or base.model.nullable) -> :ok
       type.model == nil or base.model == nil -> invalid(node, "incompatible content restriction")
-      particle?(normalize(type.model), normalize(base.model), cache) -> :ok
+      particle?(normalize(type.model, cache), normalize(base.model, cache), cache) -> :ok
       true -> invalid(node, "content model does not restrict the base model")
     end
   end
 
-  defp fixed?({:fixed, a}, {:fixed, b}, type) do
-    case type do
-      %{kind: :simple} ->
-        Simple.parse(type, a) == Simple.parse(type, b)
+  defp fixed?(
+         %{constraint: {:fixed, a}, value_scope: ascope},
+         %{constraint: {:fixed, b}, value_scope: bscope},
+         type
+       ) do
+    simple = if type.kind == :simple, do: type, else: Map.get(type, :simple)
 
-      %{simple: simple} when not is_nil(simple) ->
-        Simple.parse(simple, a) == Simple.parse(simple, b)
-
-      _ ->
-        a == b
-    end
+    if simple,
+      do: Simple.parse(simple, a, ascope) == Simple.parse(simple, b, bscope),
+      else: a == b
   end
 
-  defp fixed?(_, {:fixed, _}, _), do: false
+  defp fixed?(_, %{constraint: {:fixed, _}}, _), do: false
   defp fixed?(_, _, _), do: true
 
   # XSD 1.0 §3.9.6. Grouping introduced by extension must not prevent
   # comparison with a flat restriction. Keep repetition boundaries intact.
-  defp normalize(%{members: children} = group) do
+  defp normalize(%{members: children} = group, cache) do
     members =
       Enum.flat_map(children, fn child ->
-        case normalize(child) do
+        case normalize(child, cache) do
           %{kind: kind, declared_min: 1, max: 1, members: nested}
           when kind == group.kind and kind in ["sequence", "choice"] ->
             nested
@@ -140,7 +163,32 @@ defmodule Formata.Schema.XMLSchema.Derivation do
     end
   end
 
-  defp normalize(leaf), do: leaf
+  # A head with substitutes behaves like a choice of concrete declarations
+  # during particle restriction checks. Bounds belong to the choice, with
+  # exactly one occurrence on each branch (§3.9.6, clause 2.1).
+  defp normalize(%{decl: %{substitutes: members} = decl} = p, cache) when map_size(members) > 0 do
+    names = Map.keys(members)
+    names = if resolve(decl, cache).abstract, do: names, else: [decl.name | names]
+
+    choices =
+      for name <- Enum.sort(names) do
+        %{
+          p
+          | decl: %{decl | name: name, substitutes: %{}},
+            min: 1,
+            declared_min: 1,
+            max: 1,
+            nullable: false
+        }
+      end
+
+    case choices do
+      [only] when p.declared_min == 1 and p.max == 1 -> only
+      _ -> p |> Map.delete(:decl) |> Map.merge(%{kind: "choice", members: choices})
+    end
+  end
+
+  defp normalize(leaf, _), do: leaf
 
   defp range?(p, base),
     do:
@@ -159,7 +207,7 @@ defmodule Formata.Schema.XMLSchema.Derivation do
     type = Compiler.resolve(base.type, cache)
 
     a.name == base.name and range?(p, b) and (base.nillable or not a.nillable) and
-      fixed?(a.constraint, base.constraint, type) and base.block -- a.block == [] and
+      fixed?(a, base, type) and base.block -- a.block == [] and
       a.constraints -- base.constraints == [] and
       compatible?(Compiler.resolve(a.type, cache), type, ["extension", "list", "union"])
   end
@@ -174,13 +222,12 @@ defmodule Formata.Schema.XMLSchema.Derivation do
       Enum.all?(children, &particle?(&1, %{b | declared_min: 0, max: :unbounded}, cache))
   end
 
-  defp particle?(%{kind: kind} = p, %{kind: "all"} = b, cache) when kind in ["sequence", "all"] do
-    range?(p, b) and Enum.all?(p.members, &(&1.kind == :element)) and
-      unordered(p.members, Map.new(b.members, &{&1.decl.name, &1}), cache)
+  defp particle?(%{kind: "sequence"} = p, %{kind: "all"} = b, cache) do
+    range?(p, b) and unordered(p.members, b.members, cache)
   end
 
   defp particle?(%{kind: kind} = p, %{kind: kind} = b, cache)
-       when kind in ["sequence", "choice"] do
+       when kind in ["sequence", "choice", "all"] do
     range?(p, b) and ordered(p.members, b.members, kind, cache)
   end
 
@@ -203,14 +250,34 @@ defmodule Formata.Schema.XMLSchema.Derivation do
   defp resolve(%{ref: true, name: name}, cache), do: Map.fetch!(cache, {:element, name})
   defp resolve(decl, _), do: decl
 
-  defp unordered([], left, _), do: Enum.all?(left, fn {_, p} -> p.nullable end)
+  # Every xs:all position has disjoint names after UPA checking. Map
+  # the names of a synthetic choice to one position, consumed only once.
+  defp unordered(items, members, cache) do
+    positions = Enum.with_index(members)
+    names = for {p, i} <- positions, name <- alternatives(p), into: %{}, do: {name, i}
+    slots = Map.new(positions, fn {p, i} -> {i, p} end)
 
-  defp unordered([p | tail], left, cache) do
-    case Map.pop(left, p.decl.name) do
-      {nil, _} -> false
-      {b, left} -> particle?(p, b, cache) and unordered(tail, left, cache)
+    Enum.reduce_while(items, slots, fn p, left ->
+      with [name | _] <- alternatives(p),
+           {base, rest} when not is_nil(base) <- Map.pop(left, names[name]),
+           true <- particle?(p, base, cache) do
+        {:cont, rest}
+      else
+        _ -> {:halt, nil}
+      end
+    end)
+    |> case do
+      nil -> false
+      rest -> Enum.all?(rest, fn {_, p} -> p.nullable end)
     end
   end
+
+  defp alternatives(%{kind: :element, decl: decl}), do: [decl.name]
+
+  defp alternatives(%{kind: "choice", members: members}),
+    do: Enum.flat_map(members, &alternatives/1)
+
+  defp alternatives(_), do: []
 
   defp ordered([], rest, kind, _), do: kind == "choice" or Enum.all?(rest, & &1.nullable)
   defp ordered(_, [], _, _), do: false

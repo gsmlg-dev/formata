@@ -151,15 +151,21 @@ to imported definitions. The old fork conversion entry points remain private.
 ### XML Schema
 
 `Formata.Schema.compile(:xml_schema, source, opts)` builds an immutable
-`:xsd_1_0` schema. A caller-supplied resolver provides includes and imports
-during compilation. The compiler caches the source by URI or, for an
-import without a location, by namespace. Each effective namespace gets its
-own set of declarations. This allows one schema without a target namespace
-to be included in multiple namespaces. Cyclic includes terminate because
-the compiler marks each pair before visiting its dependencies.
+`:xsd_1_0` schema. A caller-supplied resolver provides documents for
+`xs:include`, `xs:import` and `xs:redefine` during compilation. The compiler
+caches the source by URI or, for an import without a location, by namespace.
+Each effective namespace gets its own set of declarations. A schema
+without a target namespace can be included in multiple namespaces. Cyclic
+includes terminate because the compiler marks each pair before visiting
+its dependencies.
 
-The compiler registers elements, attributes, groups and types by expanded
-name before resolving references. It checks unused declarations and keeps
+Redefinitions are applied in dependency order. The previous definition
+receives a private name so that only the replacement's derivation step
+or single group self-reference can select it. All other references see
+the replacement. Independent conflicting replacements fail compilation.
+
+The compiler registers elements, attributes, groups, notations and types
+by expanded name. It checks unused declarations and keeps
 recursive elements as symbolic links. Cycles in group references or type
 derivation fail compilation. The validator checks the actual type against
 the declared type, its derivation chain and blocked methods.
@@ -170,6 +176,14 @@ and stores repetition bounds without expanding them. Namespace wildcards
 use symbolic sets. A restriction can narrow a wildcard or require stricter
 validation. An extension can combine inherited and local attribute sets.
 
+When a schema declares a substitution group, the compiler first resolves
+affiliations and checks type derivation against each head's `final`. It
+then indexes permitted concrete members at each global reference, applying
+the head's `block` across transitive affiliations. Ambiguity checks include
+member names. In `xs:all` the entire group shares a single position.
+The compiler charges affiliation chains and expanded member sets against
+the depth and component limits.
+
 For identity constraints, the validator builds a temporary view of typed
 values including defaulted attributes. Per-element key tables are built
 before checking references, so document order does not constrain references.
@@ -178,14 +192,23 @@ validation call. The compiled schema does not retain the resolver.
 
 Simple types separate lexical checks from value comparisons. For example,
 an integer fixed at `7` accepts `007` and retains the original text. Integer
-and decimal bounds are exact. Patterns in one restriction are alternatives,
-and successive restrictions must all match. Lists measure length in items,
+and decimal bounds are exact. QName and NOTATION comparisons use expanded
+names, including in enumerations, fixed values and identity constraints.
+The schema supplies the namespace bindings for facet values. The instance
+supplies the bindings for lexical values, including element default text
+when an element is empty. NOTATION requires enumerated, declared names.
+Public and system identifiers are metadata only.
+
+Patterns in one restriction are alternatives. Successive restrictions
+must all match. Lists measure length in items,
 binary types in octets, and strings in Unicode code points. A union tries
 members in declaration order. The XSD name types and pattern
 escapes use the XML 1.0 Second Edition ranges referenced by
 [XSD 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/). The underlying XML
-parser retains its Fifth Edition rules. Validation never mutates the tree
-or inserts defaults.
+parser retains its Fifth Edition rules. Block escapes use Unicode 15.1
+ranges with historical XSD names and endpoints, including both ranges
+of `IsSpecials`. General categories use the runtime Unicode tables.
+Validation never mutates the tree or inserts defaults.
 
 XML input limits apply to both schemas and instances. Compilation defaults
 to `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.

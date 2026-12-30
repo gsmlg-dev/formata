@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Transitive XSD substitution groups with abstract heads, type derivation,
+  `block` and `final` checks, and ambiguity detection.
+- `xs:redefine` for simple and complex types, model groups and attribute
+  groups via the existing compile-time resolver.
+- Namespace-aware `xs:QName` and enumerated `xs:NOTATION` values, including
+  comparisons in identity constraints.
+- Unicode block escapes in XSD patterns, including `\p{IsGreek}` and
+  `\P{IsBasicLatin}`, with no runtime dependency.
+- Expanded offline regression checks to 7,134 selected W3C XSD 1.0 cases.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

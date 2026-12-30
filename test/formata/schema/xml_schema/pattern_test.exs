@@ -48,7 +48,7 @@ defmodule Formata.Schema.XMLSchema.PatternTest do
     check(~S"\p{Lu}\p{Ll}\P{L}", ["Äü.", "Aç7"], ["aa.", "AÜ.", "AaB"])
     check(~S"[\p{L}\p{Nd}]+", ["名称１２", "abc123"], ["$", "a-1", "3.14"])
     check(~S"\p{P}\p{Z}\p{M}\p{S}\p{C}", ["_ \u0301$\t"], ["_ \u0301$A"])
-    assert {:error, :unsupported_pattern, _} = Pattern.compile(~S"\p{IsGreek}")
+    check(~S"\p{IsGreek}\P{IsGreek}", ["ΩA", "βЖ"], ["βΩ", "AΓ"])
   end
 
   test "compiled category expressions can be embedded in module attributes" do

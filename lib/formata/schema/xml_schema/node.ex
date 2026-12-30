@@ -121,10 +121,10 @@ defmodule Formata.Schema.XMLSchema.Node do
   # components. In particular a second annotation is a schema error.
   @components ~w(schema annotation simpleType complexType element attribute
     attributeGroup group choice all sequence any anyAttribute key keyref unique
-    field selector include import extension restriction simpleContent complexContent
+    field selector include import notation redefine extension restriction simpleContent complexContent
     list union length minLength maxLength pattern enumeration whiteSpace maxInclusive
     maxExclusive minInclusive minExclusive totalDigits fractionDigits)
-  @unsupported_attributes ~w(substitutionGroup xpathDefaultNamespace defaultAttributes
+  @unsupported_attributes ~w(xpathDefaultNamespace defaultAttributes
     defaultAttributesApply inheritable notNamespace notQName mode)
 
   def allow(node, keys) do

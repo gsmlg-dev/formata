@@ -62,6 +62,13 @@ Bug fixes made in Formata after forking are listed in `CHANGELOG.md`.
 are original implementations; their test fixtures are written from those
 specifications.
 
+## Unicode data
+
+The XSD pattern compiler includes ranges from Unicode 15.1
+[Blocks.txt](https://www.unicode.org/Public/15.1.0/ucd/Blocks.txt),
+with XSD-specific names and ranges. The Unicode License v3 notice
+is included in `lib/formata/schema/xml_schema/pattern_blocks.ex`.
+
 ## Test fixtures
 
 `test/fixtures/toml-test/` contains the TOML 1.0.0 valid and invalid cases

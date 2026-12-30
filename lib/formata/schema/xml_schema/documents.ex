@@ -1,13 +1,13 @@
 defmodule Formata.Schema.XMLSchema.Documents do
   @moduledoc false
 
-  alias Formata.Schema.XMLSchema.{Names, Node}
+  alias Formata.Schema.XMLSchema.{Names, Node, Redefine}
   alias Formata.XML.{Element, Namespaces}
 
   @xsd "http://www.w3.org/2001/XMLSchema"
   @xsi "http://www.w3.org/2001/XMLSchema-instance"
   @forms ["qualified", "unqualified"]
-  @directives ["include", "import"]
+  @directives ["include", "import", "redefine"]
   @max_location 8192
 
   # One resolver call per resource, one set of declarations per effective
@@ -22,13 +22,15 @@ defmodule Formata.Schema.XMLSchema.Documents do
       sources: %{key => {schema, size}},
       seen: MapSet.new(),
       definitions: [],
+      links: %{},
+      changes: [],
       bytes: limits.max_bytes,
       limits: limits,
       read: read
     }
 
     state = visit(key, uri, schema, size, nil, nil, state)
-    Enum.reverse(state.definitions)
+    Redefine.prepare(Enum.reverse(state.definitions), Enum.reverse(state.changes), state.links)
   end
 
   defp visit(key, uri, schema, size, req, edge, state) do
@@ -45,7 +47,10 @@ defmodule Formata.Schema.XMLSchema.Documents do
          (declared in ["", @xsd, @xsi] or String.contains?(declared, [" ", "\t", "\n", "\r"])),
        do: invalid(schema, "invalid or reserved target namespace")
 
-    target = if req && req.kind == :include && is_nil(declared), do: req.namespace, else: declared
+    target =
+      if req && req.kind in [:include, :redefine] && is_nil(declared),
+        do: req.namespace,
+        else: declared
 
     if req && target != req.namespace do
       Node.fail(
@@ -67,6 +72,7 @@ defmodule Formata.Schema.XMLSchema.Documents do
       imports = for n <- links, n.tag == "import", into: MapSet.new(), do: n.attrs["namespace"]
 
       ctx = %{
+        source: {key, target},
         target: target,
         adopt: if(is_nil(declared), do: target),
         imports: imports,
@@ -76,7 +82,7 @@ defmodule Formata.Schema.XMLSchema.Documents do
         final: Node.methods(schema, "finalDefault", ~w(extension restriction list union), [])
       }
 
-      state = Enum.reduce(links, state, &follow(&1, uri, target, &2))
+      state = Enum.reduce(links, state, &follow(Map.put(&1, :context, ctx), uri, &2))
 
       defs =
         Enum.reduce(items, state.definitions, fn item, acc ->
@@ -106,12 +112,16 @@ defmodule Formata.Schema.XMLSchema.Documents do
     {links, items}
   end
 
-  defp follow(node, base, target, state) do
+  defp follow(%{context: %{target: target} = ctx} = node, base, state) do
     {kind, namespace, loc} =
       case node.tag do
         "include" ->
           Node.allow(node, ["schemaLocation"])
           {:include, target, Node.get!(node, "schemaLocation")}
+
+        "redefine" ->
+          Node.allow(node, ["schemaLocation"])
+          {:redefine, target, Node.get!(node, "schemaLocation")}
 
         "import" ->
           Node.allow(node, ["namespace", "schemaLocation"])
@@ -123,29 +133,75 @@ defmodule Formata.Schema.XMLSchema.Documents do
           {:import, ns, node.attrs["schemaLocation"]}
       end
 
-    Node.empty(node)
+    replacements =
+      if kind == :redefine do
+        Redefine.children(node)
+      else
+        Node.empty(node)
+        []
+      end
+
     uri = location(node, base, loc)
     req = %{kind: kind, namespace: namespace, base_uri: base, location: loc, uri: uri}
     key = uri || {:namespace, namespace}
 
+    # Collect edges before resolving individual components. A circular
+    # document graph can legally redefine different names in both directions.
+    child = {key, namespace}
+
+    state =
+      if kind == :import do
+        state
+      else
+        links = Map.update(state.links, ctx.source, MapSet.new([child]), &MapSet.put(&1, child))
+        %{state | links: links}
+      end
+
+    state = load(key, req, node, state, kind == :redefine and replacements == [])
+
+    if replacements == [] do
+      state
+    else
+      %{state | changes: [{child, replacements} | state.changes]}
+    end
+  end
+
+  defp load(key, %{uri: uri, namespace: namespace} = req, node, state, optional?) do
     case Map.fetch(state.sources, key) do
+      {:ok, {:unavailable, reason}} ->
+        if optional?, do: state, else: resolution_failed(node, req, reason)
+
       {:ok, {schema, size}} ->
         visit(key, uri, schema, size, req, node, state)
 
       :error ->
         capacity!(state, node)
-        source = resolve(state.limits.resolver, req, node)
         path = [:documents, uri || namespace || :no_namespace]
         limits = %{state.limits | max_bytes: state.bytes}
 
-        case state.read.(source, limits) do
-          {:ok, root, size} ->
-            schema = Node.read(root, Namespaces.initial(), path)
-            next = %{state | sources: Map.put(state.sources, key, {schema, size})}
-            visit(key, uri, schema, size, req, node, next)
+        case resolve(state.limits.resolver, req, node) do
+          {:ok, source} ->
+            case state.read.(source, limits) do
+              {:ok, root, size} ->
+                schema = Node.read(root, Namespaces.initial(), path)
+                next = %{state | sources: Map.put(state.sources, key, {schema, size})}
+                visit(key, uri, schema, size, req, node, next)
 
-          {:error, [error | _]} ->
-            throw({:xsd_failure, %{error | schema_path: path ++ (error.schema_path || [])}})
+              {:error, [error | _]} ->
+                throw({:xsd_failure, %{error | schema_path: path ++ (error.schema_path || [])}})
+            end
+
+          {:error, reason} when optional? ->
+            # XSD 1.0 §4.2.2 permits an unresolved, annotation-only redefine.
+            # Charge and cache a miss so repeated edges cannot bypass limits.
+            %{
+              state
+              | seen: MapSet.put(state.seen, {key, namespace}),
+                sources: Map.put(state.sources, key, {:unavailable, reason})
+            }
+
+          {:error, reason} ->
+            resolution_failed(node, req, reason)
         end
     end
   end
@@ -158,20 +214,14 @@ defmodule Formata.Schema.XMLSchema.Documents do
       try do
         resolver.(request)
       rescue
-        e -> {:error, e.__struct__}
+        e -> resolution_failed(node, request, e.__struct__)
       catch
-        :throw, _ -> {:error, :throw}
+        :throw, _ -> resolution_failed(node, request, :throw)
       end
 
     case result do
-      {:ok, source} ->
-        source
-
-      {:error, reason} ->
-        Node.fail(node, :resolution_failed, "could not resolve schema", %{
-          request: request,
-          reason: reason
-        })
+      {status, _} when status in [:ok, :error] ->
+        result
 
       _ ->
         Node.fail(
@@ -181,6 +231,13 @@ defmodule Formata.Schema.XMLSchema.Documents do
           %{request: request}
         )
     end
+  end
+
+  defp resolution_failed(node, request, reason) do
+    Node.fail(node, :resolution_failed, "could not resolve schema", %{
+      request: request,
+      reason: reason
+    })
   end
 
   defp location(_, _, nil), do: nil

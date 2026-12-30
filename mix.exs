@@ -36,7 +36,7 @@ defmodule Formata.MixProject do
 
   defp package do
     [
-      licenses: ["MIT", "Apache-2.0", "BSD-2-Clause"],
+      licenses: ["MIT", "Apache-2.0", "BSD-2-Clause", "Unicode-3.0"],
       links: %{
         "GitHub" => @source_url,
         "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"

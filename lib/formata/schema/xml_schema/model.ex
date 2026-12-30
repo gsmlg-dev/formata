@@ -22,7 +22,11 @@ defmodule Formata.Schema.XMLSchema.Model do
       max: max,
       nullable: min == 0,
       path: decl.path,
-      size: if(wildcard?, do: Wildcard.size(decl), else: 1),
+      size:
+        if(wildcard?,
+          do: Wildcard.size(decl),
+          else: 1 + map_size(Map.get(decl, :substitutes, %{}))
+        ),
       variable: min != max,
       splits: false
     }
@@ -35,6 +39,12 @@ defmodule Formata.Schema.XMLSchema.Model do
 
   defp first(%{kind: :wildcard, namespace: constraint}, _, pos),
     do: {%{}, %{constraint => pos}}
+
+  defp first(%{substitutes: members, name: name}, _, pos) do
+    Enum.reduce(members, first(%{name: name}, 1, pos), fn {{ns, local}, _}, {buckets, broad} ->
+      {Map.update(buckets, ns, %{local => pos}, &Map.put(&1, local, pos)), broad}
+    end)
+  end
 
   defp first(%{name: {ns, local}}, _, pos), do: {%{ns => %{local => pos}}, %{}}
 
@@ -122,6 +132,9 @@ defmodule Formata.Schema.XMLSchema.Model do
   defp consistent(%{kind: :element, decl: decl}, registry, seen, node) do
     type =
       case decl do
+        %{identity: key} when not is_nil(key) ->
+          key
+
         %{ref: true} ->
           global = Map.fetch!(registry, {:element, decl.name})
 
@@ -134,12 +147,21 @@ defmodule Formata.Schema.XMLSchema.Model do
             name ->
               Node.qname(global, name)
           end
-
-        %{identity: key} ->
-          key
       end
 
-    case Map.fetch(seen, decl.name) do
+    seen = record(seen, decl.name, type, node)
+
+    Enum.reduce(Map.get(decl, :substitutes, %{}), seen, fn {name, type}, acc ->
+      record(acc, name, type, node)
+    end)
+  end
+
+  defp consistent(p, registry, seen, node) do
+    Enum.reduce(p.members, seen, &consistent(&1, registry, &2, node))
+  end
+
+  defp record(seen, name, type, node) do
+    case Map.fetch(seen, name) do
       {:ok, ^type} ->
         seen
 
@@ -147,12 +169,8 @@ defmodule Formata.Schema.XMLSchema.Model do
         Node.fail(node, :inconsistent_declaration, "different types for the same element name")
 
       :error ->
-        Map.put(seen, decl.name, type)
+        Map.put(seen, name, type)
     end
-  end
-
-  defp consistent(p, registry, seen, node) do
-    Enum.reduce(p.members, seen, &consistent(&1, registry, &2, node))
   end
 
   # At every optional boundary there must be a unique particle for the
@@ -284,9 +302,16 @@ defmodule Formata.Schema.XMLSchema.Model do
   end
 
   defp once(%{kind: "all", members: members} = p, input, matched, remaining) do
-    remaining = charge(remaining, p, length(members))
+    remaining = charge(remaining, p, p.size - 1)
     available = Map.new(members, &{&1.decl.name, &1})
-    {rest, matched, remaining, unused} = all(available, input, matched, remaining)
+    # Each head and its substitutes consume the same xs:all slot.
+    aliases =
+      for m <- members,
+          {name, _} <- Map.get(m.decl, :substitutes, %{}),
+          into: %{},
+          do: {name, m.decl.name}
+
+    {rest, matched, remaining, unused} = all(available, aliases, input, matched, remaining)
 
     Enum.each(members, fn p ->
       if p.min == 1 and Map.has_key?(unused, p.decl.name), do: missing(p, rest)
@@ -295,14 +320,14 @@ defmodule Formata.Schema.XMLSchema.Model do
     {rest, matched, remaining}
   end
 
-  defp all(available, [{name, _, _} = item | tail] = input, acc, budget) do
-    case Map.pop(available, name) do
+  defp all(available, aliases, [{name, _, _} = item | tail] = input, acc, budget) do
+    case Map.pop(available, Map.get(aliases, name, name)) do
       {nil, _} -> {input, acc, budget, available}
-      {p, rest} -> all(rest, tail, [{p.decl, item} | acc], charge(budget, p))
+      {p, rest} -> all(rest, aliases, tail, [{p.decl, item} | acc], charge(budget, p))
     end
   end
 
-  defp all(available, [], acc, budget), do: {[], acc, budget, available}
+  defp all(available, _, [], acc, budget), do: {[], acc, budget, available}
 
   # Unique particle attribution identifies each declaration, but not the
   # boundaries of its repetitions. E.g. (a{1,3}){2} can match "aa" as a+a.

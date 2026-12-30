@@ -82,12 +82,17 @@ defmodule Formata.Schema.XMLSchema.Validator do
             )
           end
 
-          value =
-            if text == "" and decl.constraint != nil, do: elem(decl.constraint, 1), else: text
-
           cost = if decl.constraint, do: div(byte_size(elem(decl.constraint, 1)), 32), else: 0
           remaining = charge(remaining, cost, path, decl)
-          {remaining, check_value(simple, value, decl, path), []}
+
+          # XSD 1.0 §3.3.4. Empty content takes the constraint's lexical
+          # form in the instance context. Supplied text compares typed values.
+          parsed =
+            if text == "" and decl.constraint != nil,
+              do: parse(simple, elem(decl.constraint, 1), decl, path, scope),
+              else: check_value(simple, text, decl, path, scope)
+
+          {remaining, parsed, []}
 
         true ->
           check_text(type, decl, items, text, path)
@@ -204,6 +209,7 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
     with {:ok, name} <- Node.expand(Node.trim(text), scope),
          type when not is_nil(type) <- find_type(name, cache),
+         false <- Simple.needs_enumeration?(type),
          true <- Derivation.compatible?(type, base, blocked) do
       type
     else
@@ -311,7 +317,7 @@ defmodule Formata.Schema.XMLSchema.Validator do
                   fail(at, rule, :prohibited, "prohibited attribute", %{name: name})
 
                 _ ->
-                  {check_value(rule.type, text, rule, at),
+                  {check_value(rule.type, text, rule, at, scope),
                    not Map.has_key?(rules, name) and IDs.id?(rule.type)}
               end
           end
@@ -329,12 +335,15 @@ defmodule Formata.Schema.XMLSchema.Validator do
     parsed
   end
 
-  defp check_value(type, text, decl, path) do
-    value = parse(type, text, decl, path)
+  defp check_value(type, text, decl, path, scope) do
+    value = parse(type, text, decl, path, scope)
 
     case decl.constraint do
       {:fixed, fixed} ->
-        expected = Map.get_lazy(decl, :typed_constraint, fn -> parse(type, fixed, decl, path) end)
+        expected =
+          Map.get_lazy(decl, :typed_constraint, fn ->
+            parse(type, fixed, decl, path, decl.value_scope)
+          end)
 
         if value != expected,
           do: fail(path, decl, :fixed, "value differs from the fixed value")
@@ -346,8 +355,8 @@ defmodule Formata.Schema.XMLSchema.Validator do
     value
   end
 
-  defp parse(type, text, decl, path) do
-    case Simple.parse(type, text) do
+  defp parse(type, text, decl, path, scope) do
+    case Simple.parse(type, text, scope) do
       {:ok, value} -> value
       {:error, code, msg} -> fail(path, decl, code, msg)
     end

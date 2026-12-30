@@ -5,6 +5,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   # automaton. The only Regex operations below classify a single codepoint
   # against fixed Unicode properties. Schema text never reaches a PCRE parser.
   alias Formata.Schema.XMLSchema.Names
+  alias Formata.Schema.XMLSchema.Pattern.Blocks
   alias Formata.XML.Syntax
 
   @max_bytes 4096
@@ -140,12 +141,19 @@ defmodule Formata.Schema.XMLSchema.Pattern do
     end
   end
 
+  # A literal dash may end the positive group just before subtraction.
+  defp members([?-, ?-, ?[ | rest], depth, neg, tests),
+    do: members([?-, ?[ | rest], depth, neg, [?- | tests])
+
   defp members([?-, ?] | rest], _, neg, tests), do: {{:set, neg, [?- | tests]}, rest}
   defp members([?- | rest], depth, neg, []), do: members(rest, depth, neg, [?-])
 
   defp members(input, depth, neg, tests) do
     case member(input) do
       {first, [?-, c | _] = tail} when c in [?], ?[] ->
+        members(tail, depth, neg, [first | tests])
+
+      {first, [?-, ?-, ?[ | _] = tail} ->
         members(tail, depth, neg, [first | tests])
 
       {first, [?- | rest]} ->
@@ -174,23 +182,27 @@ defmodule Formata.Schema.XMLSchema.Pattern do
 
   defp escape([c, ?{ | rest]) when c in [?p, ?P] do
     case Enum.split_while(rest, &(&1 != ?})) do
-      {name, [?} | tail]} -> {{:property, c == ?P, property(List.to_string(name))}, tail}
+      {name, [?} | tail]} -> {property(List.to_string(name), c == ?P), tail}
       _ -> invalid("unclosed Unicode property")
     end
   end
 
   defp escape(_), do: invalid("unrecognized XML Schema escape")
 
-  defp property(name) when name in @categories, do: name
+  defp property(name, neg) when name in @categories, do: {:property, neg, name}
 
-  defp property("Is" <> _),
-    do:
-      throw({__MODULE__, {:error, :unsupported_pattern, "Unicode block escapes are unsupported"}})
+  defp property("Is" <> name, neg) do
+    case Blocks.ranges(name) do
+      [] -> invalid("unknown Unicode block")
+      [{lo, hi}] when not neg -> {:range, lo, hi}
+      ranges -> {:set, neg, Enum.map(ranges, fn {lo, hi} -> {:range, lo, hi} end)}
+    end
+  end
 
-  defp property(_), do: invalid("unknown Unicode general category")
+  defp property(_, _), do: invalid("unknown Unicode general category")
 
   defp cost({:subtract, a, b}), do: cost(a) + cost(b)
-  defp cost({:set, _, tests}), do: length(tests)
+  defp cost({:set, _, tests}), do: Enum.sum_by(tests, &cost/1)
   defp cost(_), do: 1
 
   # Account for empty groups too. Nested bounded repeats must be checked

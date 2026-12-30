@@ -248,12 +248,14 @@ iex> {error.kind, error.path}
 `Formata.Schema.compile(:xml_schema, xsd, opts)`. To check the schema alone,
 use `Formata.Schema.check(:xml_schema, xsd, opts)`.
 
-`Formata.Schema.XMLSchema` supports named groups, type extension and
-restriction, derived `xsi:type`, wildcards, keys, uniqueness, key references
-and document-wide ID references. Validation reports the first error and
-preserves the input tree. An empty path refers to the root element.
+`Formata.Schema.XMLSchema` supports substitution groups, named groups,
+type extension and restriction, derived `xsi:type`, wildcards, keys,
+uniqueness, key references and document-wide ID references. QName and
+NOTATION values compare by namespace URI and local name. Patterns support
+Unicode blocks such as `\p{IsGreek}`. Validation reports the first error
+and preserves the input tree. An empty path refers to the root element.
 
-For `xs:include` or `xs:import`, supply a `resolver` function at compile time.
+For `xs:include`, `xs:import` or `xs:redefine`, supply a compile-time `resolver`.
 It receives a map with `kind`, `namespace`, `base_uri`, `location` and `uri`
 and returns `{:ok, source}` or `{:error, reason}`. See
 `Formata.Schema.XMLSchema` for a catalog example. Formata never opens files
@@ -262,8 +264,8 @@ or URLs automatically. It ignores schema location hints in instances.
 The [XML input limits](#xml-documents-and-streaming) apply to both inputs.
 Compilation shares the byte budget across schemas and defaults to
 `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.
-Validation defaults to `max_operations: 2_000_000`. Substitution groups,
-`xs:redefine` and XSD 1.1 assertions remain unsupported. See the
+Validation defaults to `max_operations: 2_000_000`. This XSD 1.0 subset
+excludes entity types and XSD 1.1 assertions. See the
 [W3C regression profile](docs/xsd-conformance.md) for scope and known gaps.
 
 ## Pure validation versus casting
