@@ -13,7 +13,7 @@ no processes or global caches.
 | `Formata` | Public entry points: `decode/3`, `encode/3`, `convert/4`, `validate/3`, `cast/3` |
 | `Formata.Codec` | Codec behaviour, format lookup, shared value-domain checks |
 | `Formata.Codec.JSON` / `.JSON5` / `.TOML` / `.YAML` / `.XML` | Format adapters |
-| `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
+| `Formata.XML` / `.Stream` | Native XML tree codec, incremental events and streaming XPath |
 | `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
 | `Formata.XML.XPath` | XPath expression compilation and evaluation on XML trees |
 | `Formata.XML.XSLT` | XSLT stylesheet compilation and transformation into XML, HTML or text |
@@ -314,6 +314,15 @@ contains 68 well-formed and 239 malformed inputs. Each is tested whole and
 byte by byte. Accepted documents must also survive encoding and reparsing
 with the same tree. This is a scoped regression check, not a full XML
 conformance claim.
+
+### Streaming XPath
+
+The [streaming evaluator](xml-streaming.md) reuses the XPath parser and
+compiles forward steps into a plan. Each open element carries the active
+steps and positional counters. Predicates run on a temporary index of
+the candidate and its attributes. Subtree capture reuses nested matches
+and releases completed siblings. Unsupported queries fail before reading
+input. The streaming API never silently loads the full tree.
 
 ### XPath
 

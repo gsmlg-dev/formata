@@ -14,10 +14,21 @@ defmodule Formata.XML.Stream do
       iex> Formata.XML.Stream.finish(parser)
       {:ok, []}
 
+  For a lazy stream of matching nodes use `xpath/3`. Use `compile_xpath/2`
+  to check the streaming subset before opening a source.
+
+      iex> alias Formata.XML.Stream, as: XMLStream
+      iex> {:ok, query} = XMLStream.compile_xpath("//i[@active='yes']/text()")
+      iex> chunks = ["<r><i active='yes'>fir", "st</i><i>next</i></r>"]
+      iex> Enum.to_list(XMLStream.xpath(chunks, query))
+      [{:ok, "first"}]
+
   A start event has an element with empty children. Empty tags also emit an
   end event. Events are provisional until `finish/1` succeeds. The input may
   be split at any byte, even within a UTF-8 code point or markup delimiter.
   """
+  alias Formata.XML.Stream.Selector
+
   alias Formata.XML.{
     CDATA,
     Comment,
@@ -39,11 +50,78 @@ defmodule Formata.XML.Stream do
           | {:comment, Comment.t()}
           | {:processing_instruction, ProcessingInstruction.t()}
 
-  @doc "Creates an immutable parser state with the options accepted by Formata.XML."
+  @type query :: Selector.t()
+
+  @doc """
+  Checks a path for one-pass evaluation. String expressions take the
+  same options as `Formata.XML.XPath.compile/2`. A previously compiled
+  `Formata.XML.XPath` already has its namespace bindings.
+
+  Supports forward element paths with `/`, `//`, name tests, wildcards,
+  attribute and position predicates, and terminal attribute, text,
+  comment and processing-instruction selections. Unsupported expressions
+  produce `:not_streamable` without reading input.
+  """
+  @spec compile_xpath(binary | Formata.XML.XPath.t(), keyword) ::
+          {:ok, query} | {:error, Formata.XML.errors()}
+  defdelegate compile_xpath(expression, opts \\ []), to: Selector, as: :compile
+
+  @doc """
+  Lazily selects XPath nodes from UTF-8 XML or binary chunks.
+  Each item is `{:ok, node}` or a terminal `{:error, errors}`. Matches are
+  provisional until the stream finishes. Early termination closes the
+  producer and leaves the rest of the input unchecked.
+
+  Element results include children by default. Use `result: :shallow`
+  for start tags with empty children. Only declarations local to each
+  element are retained, as in `Formata.XML.xpath/3`. Terminal attributes
+  are structs. Text merges adjacent text and CDATA.
+
+  String paths accept `:namespaces`. XML input limits apply to the entire
+  document. Additional limits are `:max_operations` (2,000,000),
+  `:max_token_bytes` (16 MiB), `:max_string_bytes` (16 MiB),
+  `:max_match_nodes` (100,000) and `:max_match_bytes` (16 MiB).
+  The last two bound each outermost captured subtree. See the XML
+  streaming guide for exact scope and large input settings.
+  """
+  @spec xpath(Enumerable.t() | binary, binary | Formata.XML.XPath.t() | query, keyword) ::
+          Enumerable.t()
+  defdelegate xpath(chunks, expression, opts \\ []), to: Selector, as: :stream
+
+  @doc """
+  Creates an immutable parser state with the options accepted by Formata.XML.
+  Optionally bound the size of each raw token with `:max_token_bytes`.
+  """
   @spec new(keyword) :: {:ok, t()} | {:error, Formata.XML.errors()}
   def new(opts \\ []) do
-    with {:ok, limits} <- Limits.parse(opts), do: {:ok, Parser.new(limits)}
+    with {:ok, limits} <- limits(opts), do: {:ok, Parser.new(limits)}
   end
+
+  defp limits(opts) when is_list(opts) do
+    if Keyword.keyword?(opts) and Keyword.has_key?(opts, :max_token_bytes) do
+      {tokens, xml} = Keyword.split(opts, [:max_token_bytes])
+
+      with :ok <-
+             Formata.Codec.check_options(
+               tokens,
+               [{:max_token_bytes, &(is_integer(&1) and &1 > 0), "a positive integer"}],
+               backend: __MODULE__,
+               format: :xml
+             ),
+           {:ok, limits} <- Limits.parse(xml) do
+        {:ok, Map.merge(limits, Map.new(tokens))}
+      end
+    else
+      Limits.parse(opts)
+    end
+  end
+
+  defp limits(_),
+    do:
+      Formata.Error.error(:unsupported, :invalid_option, "expected XML stream options",
+        backend: __MODULE__,
+        format: :xml
+      )
 
   @doc "Feeds a binary chunk and returns events and the next state."
   @spec feed(t(), binary) :: {:ok, [event()], t()} | {:error, Formata.XML.errors()}

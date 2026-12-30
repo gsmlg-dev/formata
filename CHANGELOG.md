@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
+### Added
+
+- Compile and execute streaming XPath over binary chunks. Select forward paths, unions, attributes, positional predicates, text and subtrees in document order. Unsupported queries fail before opening the producer.
+- Add shallow matches and token, match and operation limits. Completed siblings can be released during enumeration.
+- Include a reproducible benchmark for 10,000 to one million records and document the memory cost of selecting whole subtrees.
+
 ## [0.16.0] - 2026-12-31
 
 ### Fixed

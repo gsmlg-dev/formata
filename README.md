@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.16.0"}
+    {:formata, "~> 0.17.0"}
   ]
 end
 ```
@@ -499,6 +499,24 @@ namespace declarations. The parser accepts the five predefined entities and
 numeric character references. It rejects DOCTYPE and user-defined entities
 and never loads external resources. XSD validation runs separately on a
 complete document or standalone element.
+
+### Streaming XPath
+
+Use `Formata.XML.Stream.xpath/3` to select nodes from binary chunks. Compile
+a reusable plan with `Formata.XML.Stream.compile_xpath/2`. Forward paths can
+filter on attributes or position and return elements, attributes or text.
+
+```elixir
+iex> chunks = ["<r><n id='1'/>", "<n id='2'/></r>"]
+iex> for {:ok, attr} <- Formata.XML.Stream.xpath(chunks, "/r/n[2]/@id"), do: attr.value
+["2"]
+```
+
+Handle terminal `{:error, errors}` entries before committing results. A
+selected subtree stays in memory until its closing tag. Use
+`result: :shallow` or select attributes for large records. See
+[streaming XPath](docs/xml-streaming.md) for the supported subset, input
+budgets and memory measurements.
 
 ### XPath queries
 

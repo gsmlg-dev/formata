@@ -82,19 +82,29 @@ defmodule Formata.XML.Parser do
   defp scan(state, data) do
     case Lexer.next(data, state.mode) do
       {:more, mode} ->
+        check_token(state, 0)
         buffer(%{state | mode: mode}, data)
 
       {:token, kind, rest} ->
+        check_token(state, byte_size(rest))
         size = byte_size(data) - byte_size(rest)
         part = binary_part(data, 0, size)
         scan(token(state, kind, part), rest)
 
       {:error, code, message, remaining} ->
+        check_token(state, remaining)
         # The first byte of a bad delimiter can be in an earlier chunk.
         raw = combine(state, data)
         fail_at(state, raw, byte_size(raw) - remaining, code, message)
     end
   end
+
+  # Count both the fragments on previous feeds and this token's slice.
+  # The document decoder does not set a separate streaming token limit.
+  defp check_token(%{limits: %{max_token_bytes: _}} = state, rest),
+    do: check_limit(state, :max_token_bytes, state.bytes - state.offset - rest)
+
+  defp check_token(_, _), do: :ok
 
   # Batch small fragments to avoid both repeated prefix concatenation and
   # retaining one list cell per byte when a long token arrives byte by byte.
