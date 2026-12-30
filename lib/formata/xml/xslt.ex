@@ -41,6 +41,9 @@ defmodule Formata.XML.XSLT do
 
     * `:params` — map of global stylesheet parameters, keyed by unqualified
       names or `{uri, local}` pairs. Values can be strings, booleans or numbers.
+    * `:on_message` — optional one-argument function called with
+      `%{message: text, terminate: boolean}` for each `xsl:message`. By default
+      no message is logged. Termination returns a `:terminated` error.
     * `:max_output_bytes` — serialized result bytes (16 MiB).
     * `:max_operations` — shared instruction and XPath budget (2,000,000).
     * `:max_template_depth` — nested template invocations (256).
@@ -54,7 +57,7 @@ defmodule Formata.XML.XSLT do
   """
   alias Formata.Error
   alias Formata.XML.{Document, Element, Encoder, Limits, Parser, Syntax}
-  alias Formata.XML.XSLT.{Compiler, Output, Result, Runtime}
+  alias Formata.XML.XSLT.{Compiler, Output, Result, Runtime, XMLOutput}
   @enforce_keys [:program]
   defstruct [:program]
   @opaque t :: %__MODULE__{program: map}
@@ -127,7 +130,7 @@ defmodule Formata.XML.XSLT do
   defp execute(source, stylesheet, opts, mode) do
     with :ok <- keywords(opts),
          {modules, rest} <- Keyword.split(opts, @module_options),
-         {args, xml} <- Keyword.split(rest, [:params | Map.keys(@defaults)]),
+         {args, xml} <- Keyword.split(rest, [:params, :on_message | Map.keys(@defaults)]),
          {:ok, limits} <- Limits.parse(xml),
          {:ok, config} <- options(args),
          {:ok, sheet} <- compiled(stylesheet, limits, modules),
@@ -145,10 +148,7 @@ defmodule Formata.XML.XSLT do
       if mode == :document or Output.method(items, output) == "xml" do
         result = Result.document(items, output)
 
-        with {:ok, data} <-
-               Encoder.encode_to_iodata(result, %{limits | max_bytes: config.max_output_bytes}) do
-          {:ok, if(mode == :document, do: result, else: IO.iodata_to_binary(data))}
-        end
+        XMLOutput.serialize(result, output, %{limits | max_bytes: config.max_output_bytes}, mode)
       else
         Output.serialize(items, output, config)
       end
@@ -179,11 +179,12 @@ defmodule Formata.XML.XSLT do
 
   defp options(opts) do
     {params, rest} = Keyword.pop(opts, :params, %{})
+    {handler, rest} = Keyword.pop(rest, :on_message)
     config = Map.merge(@defaults, Map.new(rest))
 
-    if is_map(params) and not is_struct(params) and
+    if (is_nil(handler) or is_function(handler, 1)) and is_map(params) and not is_struct(params) and
          Enum.all?(config, fn {_, n} -> is_integer(n) and n > 0 end) do
-      {:ok, Map.put(config, :params, params(params, config))}
+      {:ok, Map.merge(config, %{params: params(params, config), on_message: handler})}
     else
       invalid()
     end

@@ -89,10 +89,22 @@ defmodule Formata.XML.XSLT.NumberTest do
     body = """
     <xsl:number value="1234567" grouping-size="{1+2}" grouping-separator="," format="00000001"/>
     <xsl:number value="1234" grouping-separator="," format="(1)"/>
-    <xsl:number value="number('x')" format="[1]"/>
     """
 
-    assert render(body) == "<out>01,234,567(1234)[NaN]</out>"
+    assert render(body) == "<out>01,234,567(1234)</out>"
+  end
+
+  test "value recovery uses the unrounded XPath string below 0.5 and for non-finite numbers" do
+    body = """
+    <xsl:for-each select="r/n">
+      <xsl:number value="." format="[001]"/><xsl:text>|</xsl:text>
+    </xsl:for-each>
+    <xsl:number value="1 div 0" format="(I)"/>
+    <xsl:number value="-1 div 0" format="(I)"/>
+    """
+
+    source = "<r><n>-1.25</n><n>0</n><n>.49</n><n>.5</n><n>x</n></r>"
+    assert render(body, source) == "<out>-1.25|0|0.49|[001]|NaN|Infinity-Infinity</out>"
   end
 
   test "invalid attributes, bodies and count patterns fail early" do

@@ -51,6 +51,7 @@ defmodule XSLTConformance do
       "#{length(tests) - length(gaps)}/#{length(tests)} matched, #{length(gaps)} gaps"
     )
 
+    check_decimal_errors(catalog)
     if opts[:list], do: Enum.each(gaps, &IO.puts/1)
     baseline = File.read!(@baseline) |> String.split("\n", trim: true)
 
@@ -61,6 +62,33 @@ defmodule XSLTConformance do
     end
 
     if opts[:strict] && gaps != [], do: System.halt(1)
+  end
+
+  # Check the expected diagnostic, so an unrelated parser failure or
+  # missing input cannot accidentally count as a rejected pattern.
+  defp check_decimal_errors(catalog) do
+    for number <- 1..30 do
+      suffix = String.pad_leading(Integer.to_string(number), 2, "0")
+      base = "conferr/numberformaterr/numberformaterr" <> suffix
+      sheet = Map.fetch!(catalog, base <> ".xsl")
+      input = Map.fetch!(catalog, base <> ".xml")
+
+      code =
+        cond do
+          number in [4, 30] -> :unsupported_feature
+          number == 3 -> :invalid_stylesheet
+          number in [28, 29] -> :invalid_arity
+          number in 6..10 or number in 18..27 -> :invalid_number_format
+          true -> :invalid_decimal_format
+        end
+
+      case XSLT.transform(input, sheet) do
+        {:error, [%{code: ^code}]} -> :ok
+        other -> raise "#{base}: expected #{code}, got #{inspect(other, limit: 5)}"
+      end
+    end
+
+    IO.puts(:stderr, "30/30 decimal-format error cases rejected as expected")
   end
 
   # Convert the archive's single-byte XML input fixtures to the UTF-8

@@ -18,8 +18,12 @@ defmodule Formata.XML.Encoder do
     end
   end
 
-  defp write(input, ancestors, limits, config) do
-    state = %{limits: limits, bytes: 0, nodes: 0, output: [], canonical: config}
+  # Serialization-only settings are supplied by the XSLT XML output method.
+  # Share the normal encoder's validation, byte accounting and escaping.
+  def encode_result(input, limits, layout), do: write(input, [], limits, nil, layout)
+
+  defp write(input, ancestors, limits, config, layout \\ nil) do
+    state = %{limits: limits, bytes: 0, nodes: 0, output: [], canonical: config, layout: layout}
     {scope, inherited} = context(ancestors, state)
     result = document(input, state, {scope, Namespaces.initial(), inherited})
     {:ok, Enum.reverse(result.output)}
@@ -62,11 +66,16 @@ defmodule Formata.XML.Encoder do
          state,
          context
        ) do
-    state
-    |> declaration(decl)
-    |> sequence(before, nil, 0, [:prolog])
-    |> element(root, context, 0, [])
-    |> sequence(after_root, nil, 0, [:epilog])
+    pretty = state.layout && state.layout.indent
+    doctype = state.layout && state.layout.doctype
+
+    state = declaration(state, decl)
+    state = if decl && (pretty || doctype), do: put(state, "\n", [:declaration]), else: state
+    state = sequence(state, before, nil, 0, [:prolog])
+    state = if doctype, do: put(state, doctype, [:doctype]), else: state
+    state = element(state, root, context, 0, [])
+    state = sequence(state, after_root, nil, 0, [:epilog])
+    if pretty, do: put(state, "\n", []), else: state
   end
 
   defp document(%Element{} = root, state, context), do: element(state, root, context, 0, [])
@@ -130,12 +139,42 @@ defmodule Formata.XML.Encoder do
     if node.children == [] and is_nil(state.canonical) do
       put(state, "/>", path)
     else
-      state
-      |> put(">", path)
-      |> sequence(node.children, {next, visible, %{}}, depth + 1, [:children | path])
-      |> put(["</", tag, ">"], path)
+      parent = state.layout
+      state = %{state | layout: layout(parent, node)}
+
+      state =
+        state
+        |> put(">", path)
+        |> sequence(node.children, {next, visible, %{}}, depth + 1, [:children | path])
+        |> newline(path)
+        |> put(["</", tag, ">"], path)
+
+      %{state | layout: parent}
     end
   end
+
+  defp layout(nil, _), do: nil
+  defp layout(%{indent: false, cdata: nil} = opts, _), do: opts
+
+  defp layout(opts, node) do
+    preserve =
+      case Formata.XML.attribute(node, {"http://www.w3.org/XML/1998/namespace", "space"}) do
+        "preserve" -> true
+        "default" -> false
+        _ -> opts.preserve
+      end
+
+    # Never introduce extra whitespace into mixed content.
+    lines =
+      opts.indent and not preserve and
+        not Enum.any?(node.children, &(is_binary(&1) or is_struct(&1, CDATA)))
+
+    raw = opts.cdata && MapSet.member?(opts.cdata, {node.name.uri, node.name.local})
+    %{opts | preserve: preserve, lines: lines, raw_text: raw}
+  end
+
+  defp newline(%{layout: %{lines: true}} = state, path), do: put(state, "\n", path)
+  defp newline(state, _), do: state
 
   defp canonical_attributes(attrs, pairs, inherited) do
     explicit = Enum.zip(attrs, pairs)
@@ -265,7 +304,7 @@ defmodule Formata.XML.Encoder do
     do: invalid([index + 1 | path], "combine adjacent XML text nodes before encoding")
 
   defp sequence(state, [item | rest], scope, depth, path, index) do
-    state = child(state, item, scope, depth, [index | path])
+    state = child(newline(state, path), item, scope, depth, [index | path])
     sequence(state, rest, scope, depth, path, index + 1)
   end
 
@@ -310,13 +349,47 @@ defmodule Formata.XML.Encoder do
       else: put(state, ["<![CDATA[", value, "]]>"], path)
   end
 
+  defp child(%{layout: %{raw_text: true}} = state, value, _, _, path) when is_binary(value) do
+    state = count_node(state, path)
+    check_text(value, state, path)
+    state |> put("<![CDATA[", path) |> cdata(value, path) |> put("]]>", path)
+  end
+
   defp child(state, value, _, _, path) when is_binary(value) do
     state |> count_node(path) |> escaped(value, :text, path)
   end
 
   defp child(_, _, _, _, path), do: invalid(path, "invalid XML child node")
 
-  defp misc(%{canonical: nil} = state, data, path), do: put(state, data, path)
+  # A CDATA terminator can straddle an escape chunk. If it would, move it
+  # wholly into the next chunk. Literal CR needs a reference outside CDATA.
+  defp cdata(state, <<_::binary-size(8190), window::binary-size(4), _::binary>> = text, path) do
+    size =
+      case :binary.match(window, "]]>") do
+        {at, _} -> 8190 + at
+        :nomatch -> 8192
+      end
+
+    <<chunk::binary-size(^size), rest::binary>> = text
+    state |> put(escape_cdata(chunk), path) |> cdata(rest, path)
+  end
+
+  defp cdata(state, text, path), do: put(state, escape_cdata(text), path)
+
+  defp escape_cdata(value) do
+    :binary.replace(
+      value,
+      ["]]>", "\r"],
+      fn
+        "]]>" -> "]]]]><![CDATA[>"
+        "\r" -> "]]>&#xD;<![CDATA["
+      end,
+      [:global]
+    )
+  end
+
+  defp misc(%{canonical: nil, layout: nil} = state, data, path), do: put(state, data, path)
+  defp misc(%{layout: %{indent: false}} = state, data, path), do: put(state, data, path)
   defp misc(state, data, [_, :prolog] = path), do: put(state, [data, "\n"], path)
   defp misc(state, data, [_, :epilog] = path), do: put(state, ["\n", data], path)
   defp misc(state, data, path), do: put(state, data, path)

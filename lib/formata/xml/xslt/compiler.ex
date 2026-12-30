@@ -1,30 +1,36 @@
 defmodule Formata.XML.XSLT.Compiler do
   @moduledoc false
 
-  alias Formata.XML.{CDATA, Element, Namespaces, XSLT}
+  alias Formata.XML.{CDATA, XSLT}
   alias Formata.XML.XPath.Numbers
-  alias Formata.XML.XSLT.{AttributeSets, Expression, Modules, Number}
+
+  alias Formata.XML.XSLT.{
+    AttributeSets,
+    DecimalFormat,
+    Expression,
+    Modules,
+    NamespaceAlias,
+    Number,
+    Stylesheet,
+    XMLOutput
+  }
+
   import Formata.XML.XSLT, only: [fail: 2, fail: 3]
 
-  @xsl "http://www.w3.org/1999/XSL/Transform"
-  @xml "http://www.w3.org/XML/1998/namespace"
   @bindings ["variable", "param"]
 
   def compile(root, opts, read_source) do
     ctx = %{
-      scope: Namespaces.initial(),
-      preserve: false,
-      excluded: MapSet.new([@xsl, @xml]),
-      output_ns: %{},
+      scope: %{},
       globals: MapSet.new(),
       locals: MapSet.new(),
       named: MapSet.new()
     }
 
     groups =
-      Modules.expand(sheet(root, ctx), opts, fn input, remaining ->
+      Modules.expand(Stylesheet.read(root), opts, fn input, remaining ->
         {root, size} = read_source.(input, remaining)
-        {sheet(root, ctx), size}
+        {Stylesheet.read(root), size}
       end)
 
     {named, globals} =
@@ -39,7 +45,12 @@ defmodule Formata.XML.XSLT.Compiler do
     top = Enum.flat_map(groups, &elem(&1, 2))
 
     ctx =
-      Map.merge(ctx, %{named: named, globals: globals, attribute_sets: AttributeSets.names(top)})
+      Map.merge(ctx, %{
+        named: named,
+        globals: globals,
+        aliases: NamespaceAlias.compile(groups),
+        attribute_sets: AttributeSets.names(top)
+      })
 
     base = %{
       namespace_nodes: false,
@@ -49,6 +60,7 @@ defmodule Formata.XML.XSLT.Compiler do
       output: %{},
       whitespace: [],
       keys: [],
+      decimal_formats: DecimalFormat.compile(top),
       attribute_sets: AttributeSets.compile(top, ctx, &body/2)
     }
 
@@ -60,10 +72,11 @@ defmodule Formata.XML.XSLT.Compiler do
 
     output = program.output
 
-    if output["method"] not in ["html", "text"] and
-         (output["version"] not in [nil, "1.0"] or output["indent"] == "yes" or
-            Map.has_key?(output, "doctype-public") or Map.has_key?(output, "doctype-system")),
-       do: unsupported("XML output requires unindented XML 1.0 without a doctype")
+    unless String.upcase(output["encoding"] || "UTF-8", :ascii) == "UTF-8" and
+             (output["version"] in [nil, "1.0"] or
+                (output["method"] in ["html", "text"] and
+                   output["version"] in ["4.0", "4.01", "5.0"])),
+           do: unsupported("expected XML 1.0, HTML or text in UTF-8")
 
     %{
       program
@@ -77,17 +90,6 @@ defmodule Formata.XML.XSLT.Compiler do
     }
   end
 
-  defp sheet(root, ctx) do
-    sheet = read(root, ctx)
-
-    if sheet.tag not in ["stylesheet", "transform"],
-      do: invalid("expected xsl:stylesheet or xsl:transform")
-
-    allow(sheet, ~w(version exclude-result-prefixes))
-    if required(sheet, "version") != "1.0", do: unsupported("only XSLT 1.0 is supported")
-    declarations(sheet)
-  end
-
   defp keys(nodes, filter) do
     Enum.reduce(Enum.filter(nodes, filter), MapSet.new(), fn node, seen ->
       key = key(node, "name")
@@ -96,7 +98,8 @@ defmodule Formata.XML.XSLT.Compiler do
     end)
   end
 
-  defp top_level(%{tag: "attribute-set"}, _, p), do: p
+  defp top_level(%{tag: tag}, _, p) when tag in ~w(attribute-set decimal-format namespace-alias),
+    do: p
 
   defp top_level(%{tag: "key"} = node, ctx, p) do
     allow(node, ~w(name match use))
@@ -118,22 +121,20 @@ defmodule Formata.XML.XSLT.Compiler do
   defp top_level(%{tag: "output"} = node, _, p) do
     allow(
       node,
-      ~w(method version encoding omit-xml-declaration standalone indent media-type doctype-public doctype-system)
+      ~w(method version encoding omit-xml-declaration standalone indent media-type doctype-public doctype-system cdata-section-elements)
     )
 
     empty(node)
     a = node.attrs
 
-    unless a["method"] in [nil, "xml", "html", "text"] and
-             a["version"] in [nil, "1.0", "4.0", "4.01", "5.0"] and
-             String.upcase(a["encoding"] || "UTF-8", :ascii) == "UTF-8",
-           do: unsupported("expected XML, HTML or text in UTF-8")
+    unless a["method"] in [nil, "xml", "html", "text"],
+      do: unsupported("expected XML, HTML or text in UTF-8")
 
     for k <- ["standalone", "omit-xml-declaration", "indent"],
         a[k] not in [nil, "yes", "no"],
         do: invalid("expected yes or no for #{k}")
 
-    %{p | output: Map.merge(p.output, a)}
+    %{p | output: XMLOutput.merge(p.output, a, node.scope)}
   end
 
   defp top_level(%{tag: instr} = node, ctx, p) when instr in ["strip-space", "preserve-space"] do
@@ -269,6 +270,27 @@ defmodule Formata.XML.XSLT.Compiler do
     {key(node, "name"), value}
   end
 
+  defp instruction(%{tag: :unavailable} = node, ctx) do
+    branches =
+      for fallback <- node.children do
+        allow(fallback, [])
+        body(fallback.children, ctx)
+      end
+
+    {:fallback, node.name, branches}
+  end
+
+  defp instruction(%{tag: "fallback"}, _), do: :noop
+
+  defp instruction(%{tag: "message"} = node, ctx) do
+    allow(node, ~w(terminate))
+
+    unless node.attrs["terminate"] in [nil, "yes", "no"],
+      do: invalid("expected terminate=yes or no")
+
+    {:message, node.attrs["terminate"] == "yes", body(node.children, ctx)}
+  end
+
   defp instruction(%{tag: "apply-imports"} = node, _) do
     allow(node, [])
     empty(node)
@@ -278,6 +300,7 @@ defmodule Formata.XML.XSLT.Compiler do
   defp instruction(%{tag: "number"} = node, ctx), do: {:number, Number.compile(node, ctx)}
 
   defp instruction(%{tag: :literal} = node, ctx) do
+    node = NamespaceAlias.apply(node, ctx.aliases)
     attrs = for {name, value} <- node.literal, do: {name, Expression.avt(value, ctx)}
     {:literal, node.name, node.ns, AttributeSets.uses(node, ctx), attrs, body(node.children, ctx)}
   end
@@ -389,15 +412,16 @@ defmodule Formata.XML.XSLT.Compiler do
 
     keys =
       for n <- items do
-        allow(n, ~w(select data-type order))
+        allow(n, ~w(select data-type order case-order lang))
         empty(n)
-        type = n.attrs["data-type"] || "text"
-        order = n.attrs["order"] || "ascending"
+        local = %{ctx | scope: n.scope}
 
-        unless type in ["number", "text"] and order in ["ascending", "descending"],
-          do: unsupported("unsupported sort options")
+        options =
+          for key <- ~w(data-type order case-order lang) do
+            if value = n.attrs[key], do: Expression.avt(value, local)
+          end
 
-        {Expression.parse(n.attrs["select"] || ".", %{ctx | scope: n.scope}), type, order}
+        {Expression.parse(n.attrs["select"] || ".", local), options}
       end
 
     {keys, rest}
@@ -457,91 +481,7 @@ defmodule Formata.XML.XSLT.Compiler do
   defp refs([head | tail], acc), do: refs(tail, refs(head, acc))
   defp refs(_, acc), do: acc
 
-  defp read(%Element{} = el, ctx) do
-    scope = Map.merge(ctx.scope, el.namespaces)
-    scope = if scope[nil] == "", do: Map.delete(scope, nil), else: scope
-    tag = if el.name.uri == @xsl, do: el.name.local, else: :literal
-
-    preserve =
-      case Formata.XML.attribute(el, {@xml, "space"}) do
-        "preserve" -> true
-        "default" -> false
-        nil -> ctx.preserve
-        _ -> invalid("invalid xml:space")
-      end
-
-    excluded =
-      case tag do
-        :literal ->
-          Formata.XML.attribute(el, {@xsl, "exclude-result-prefixes"})
-
-        t when t in ["stylesheet", "transform"] ->
-          Formata.XML.attribute(el, "exclude-result-prefixes")
-
-        _ ->
-          nil
-      end
-
-    excluded =
-      Enum.reduce(split(excluded || ""), ctx.excluded, fn p, set ->
-        prefix = if p != "#default", do: p
-        uri = scope[prefix] || invalid("unbound excluded prefix")
-        MapSet.put(set, uri)
-      end)
-
-    output_ns =
-      if map_size(el.namespaces) == 0 and excluded == ctx.excluded do
-        ctx.output_ns
-      else
-        Map.reject(scope, fn {_, uri} -> MapSet.member?(excluded, uri) end)
-      end
-
-    ctx = %{ctx | scope: scope, preserve: preserve, excluded: excluded, output_ns: output_ns}
-
-    children =
-      Enum.flat_map(coalesce(el.children), fn
-        %Element{} = child ->
-          [read(child, ctx)]
-
-        s when is_binary(s) ->
-          if tag == "text" or preserve or not whitespace?(s), do: [s], else: []
-
-        _ ->
-          []
-      end)
-
-    if tag == :literal do
-      literal =
-        Enum.flat_map(el.attributes, fn a ->
-          cond do
-            a.name.uri != @xsl -> [{a.name, a.value}]
-            a.name.local in ["exclude-result-prefixes", "use-attribute-sets"] -> []
-            true -> unsupported("unsupported xsl:#{a.name.local} on literal element")
-          end
-        end)
-
-      %{
-        tag: tag,
-        scope: scope,
-        children: children,
-        literal: literal,
-        uses: Formata.XML.attribute(el, {@xsl, "use-attribute-sets"}),
-        name: el.name,
-        ns: if(el.namespaces[nil] == "", do: Map.put(output_ns, nil, ""), else: output_ns)
-      }
-    else
-      attrs =
-        Enum.reduce(el.attributes, %{}, fn a, acc ->
-          case a.name.uri do
-            nil -> Map.put(acc, a.name.local, a.value)
-            @xml -> acc
-            _ -> unsupported("unsupported namespaced instruction attribute")
-          end
-        end)
-
-      %{tag: tag, scope: scope, children: children, attrs: attrs}
-    end
-  end
+  defp allow(%{forward: true}, _), do: :ok
 
   defp allow(node, names) do
     for key <- Map.keys(node.attrs),

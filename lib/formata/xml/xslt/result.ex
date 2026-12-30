@@ -12,7 +12,7 @@ defmodule Formata.XML.XSLT.Result do
     Syntax
   }
 
-  alias Formata.XML.XPath.Budget
+  alias Formata.XML.XPath.{Budget, Namespace}
   alias Formata.XML.XSLT.Compiler
   import Formata.XML.XSLT, only: [fail: 2, fail: 3]
 
@@ -74,6 +74,7 @@ defmodule Formata.XML.XSLT.Result do
     frame = %{
       name: name,
       ns: local,
+      bindings: bindings,
       scope: scope,
       items: [],
       attrs: %{},
@@ -90,6 +91,40 @@ defmodule Formata.XML.XSLT.Result do
     attrs = Enum.reverse(f.order) |> Enum.map(&Map.fetch!(f.attrs, &1))
     element = %Element{name: f.name, namespaces: f.ns, attributes: attrs, children: children(f)}
     append(%{state | frame: parent}, element)
+  end
+
+  # XSLT 1.0 §7.5 (E25). An element can shadow inherited bindings,
+  # but cannot replace its own, even when serialization elides a duplicate
+  # declaration. Namespace nodes must precede both attributes and children.
+  def namespace(%{frame: f} = state, %Namespace{prefix: p, uri: uri}) do
+    if is_nil(f.name) or f.items != [] or f.order != [],
+      do: fail(:late_namespace, "namespace must precede attributes and children in an element")
+
+    prefix = if p != "", do: p
+    size = byte_size(p) + byte_size(uri)
+
+    cond do
+      f.scope[prefix] == uri ->
+        f = %{f | bindings: Map.put(f.bindings, prefix, uri)}
+        Budget.charge(%{state | frame: f}, 1 + div(size, 256))
+
+      f.bindings[prefix] not in [nil, ""] or (is_nil(prefix) and is_nil(f.name.uri)) ->
+        fail(:invalid_namespace, "conflicting result namespace", %{prefix: p})
+
+      true ->
+        Budget.check(state, :max_string_bytes, byte_size(uri))
+        ns = Map.put(f.ns, prefix, uri)
+        limit(state, :max_attributes, map_size(ns))
+
+        f = %{
+          f
+          | bindings: Map.put(f.bindings, prefix, uri),
+            ns: ns,
+            scope: Map.put(f.scope, prefix, uri)
+        }
+
+        bytes(%{state | frame: f}, size)
+    end
   end
 
   def attribute(state, %Name{} = name, value) do

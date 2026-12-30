@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-31
+
+### XSLT 1.0 compatibility
+
+- Add decimal formats, `format-number()`, processor properties, availability checks and zero-argument `generate-id()`. Handle small and non-finite `xsl:number` values using their XPath string value.
+- Compile literal stylesheets, namespace aliases, guarded extension calls and fallback branches. Receive optional `xsl:message` events with `:on_message` and stop on terminating messages.
+- Support dynamic sort options, case ordering and standalone namespace node copies. Coalesce stylesheet text across comments and processing instructions before stripping whitespace.
+- Serialize CDATA, external XML document type identifiers and explicit XML or HTML indentation. DTD parsing, external document loading and extension execution remain disabled.
+- Match 1,524 of 1,690 pinned Xalan outputs, up from 1,365 with no previously matching cases lost. Track 166 remaining gaps and check 30 invalid number format cases separately.
+
 ## [0.19.0] - 2026-12-31
 
 ### Performance and stability

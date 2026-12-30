@@ -51,16 +51,16 @@ for the following operations.
 
 | Area | Behavior |
 | --- | --- |
-| Stylesheet | `xsl:stylesheet` or `xsl:transform` with `version="1.0"`. Prefixes are resolved at each instruction. |
+| Stylesheet | `xsl:stylesheet` or `xsl:transform` with `version="1.0"`, or a literal result element with `xsl:version="1.0"` as an implicit root template. Prefixes are resolved at each instruction. |
 | Matching | Root, relative and absolute paths, `/`, `//`, child and attribute steps, node tests, wildcards, predicates and pattern unions. Parenthesized expressions and explicit axes other than child and attribute are allowed only in predicates. Each union branch has its own default priority. Explicit priorities override defaults. The last rule wins a tie. |
 | Dispatch | `xsl:apply-templates` with optional selection and mode, named `xsl:call-template` and built-in rules. The built-in rules process children in the current mode, emit attribute and text values, and ignore comments and processing instructions. |
 | Bindings | Global and local `xsl:variable`, global and template `xsl:param`, and `xsl:with-param`. Select expressions retain their XPath value types. Content bindings expose their string value to XPath and preserve their nodes for direct `xsl:copy-of`. |
 | Control flow | `xsl:if`, `xsl:choose`, `xsl:when`, `xsl:otherwise` and `xsl:for-each`. |
-| Sorting | Up to 32 leading `xsl:sort` instructions per iteration or template application. Text uses Unicode code point order. Numeric keys use XPath conversion. Order and data type are static. Ties preserve document order. |
+| Sorting | Up to 32 leading `xsl:sort` instructions per iteration or template application. Text defaults to Unicode code point order. Numeric keys use XPath conversion. The `order`, `data-type`, `lang` and `case-order` attributes are evaluated once in the caller’s context. A language hint or explicit case order selects Unicode lowercase comparison with a case tie-breaker (`lower-first` by default). Ties preserve document order. |
 | Construction | Literal result elements, `xsl:element`, `xsl:attribute`, `xsl:value-of`, `xsl:text`, `xsl:comment`, `xsl:processing-instruction`, `xsl:copy` and `xsl:copy-of`. Attributes must precede children. A computed attribute cannot declare `xmlns`. Use `{{` and `}}` for literal braces in attribute value templates. |
-| Namespaces | XPath unprefixed tests match names without a namespace. Use `exclude-result-prefixes` to omit unused stylesheet bindings. Copying elements retains their in-scope bindings. |
+| Namespaces | XPath unprefixed tests match names without a namespace. Use `exclude-result-prefixes` to omit unused stylesheet bindings. Copying elements retains their in-scope bindings. Copy standalone namespace nodes before attributes or children. Conflicting bindings fail. `xsl:namespace-alias` rewrites literal names and bindings, leaving XPath expressions and computed names unchanged. |
 | Whitespace | `xsl:strip-space`, `xsl:preserve-space`, `xml:space` and explicit `xsl:text`. CDATA boundaries are merged before whitespace handling. |
-| Output | UTF-8 XML 1.0 (unindented), HTML or text. XML honors `omit-xml-declaration` and `standalone`. |
+| Output | UTF-8 XML 1.0, HTML or text. XML honors `omit-xml-declaration`, `standalone`, `cdata-section-elements` and external identifiers. |
 
 Global parameters use unqualified strings or `{uri, local}` pairs as keys.
 Supply binary, boolean, floating-point or exactly representable integer
@@ -104,15 +104,56 @@ and reverse declaration order break ties within a precedence level.
   attributes take precedence over attributes from sets.
 - `xsl:number` supports `single`, `multiple` and `any`, `count`, `from`,
   explicit values, decimal grouping, Latin letters and Roman numerals.
+  Values below 0.5, NaN and infinities use the XPath string value. With
+  `level="any"`, an empty count retains the previous zero result.
   Locale-specific numbering alphabets are unsupported.
+- Use `format-number(1234.5, '#,##0.00')` to produce `1,234.50`. The optional
+  third argument names an `xsl:decimal-format` in the expression's namespace
+  scope. Named and default formats can customize digits, separators, signs,
+  NaN and infinity. Decimal patterns support grouping, quoted affixes,
+  negative subpatterns, percent and per-mille scaling, with half-even
+  rounding. Patterns are limited to 16,384 bytes. Currency signs and
+  scientific notation are unsupported.
+
+## Compatibility and messages
+
+`system-property()` reports the XSLT version, vendor and vendor URL.
+`function-available()` and `element-available()` test the implemented
+library. Use a guard before calling a prefixed extension function.
+Evaluating an extension call returns `:unsupported_function`. Since DTDs
+are disabled, `unparsed-entity-uri()` always returns the empty string.
+
+Use `extension-element-prefixes` to mark extension instructions. If reached,
+an unavailable instruction executes its direct `xsl:fallback` children in
+order or fails with `:unsupported_feature` when none are present. Foreign
+top-level metadata and foreign attributes on instructions are ignored.
+A numeric version other than 1.0 enables limited forward compatibility.
+Unknown declarations and attributes are ignored, and unknown instructions
+use the same fallback mechanism. Expressions still use XPath 1.0.
+
+Supply `on_message: handler` when transforming to receive a map with the
+string value in `:message` and a boolean `:terminate`. Messages are omitted
+from the result. By default they are discarded. A terminating message is
+delivered before the transformation returns a `:terminated` error containing
+the text. A handler exception or throw returns `:message_handler_failed`.
 
 ## Output methods
+
+XML and HTML output are compact by default. Explicit `indent="yes"` adds
+line breaks around structural content without padding. XML respects
+`xml:space` and leaves mixed text intact. The `cdata-section-elements`
+lists across modules are combined using expanded names. CDATA terminators
+are split and carriage returns use character references. An XML
+`doctype-system` with optional `doctype-public` writes an external identifier
+without reading it. A consumer that processes DTDs may resolve this
+identifier. Formata's parser continues to reject such inputs.
+These serialization settings leave the in-memory result tree unchanged.
 
 Use `<xsl:output method="text"/>` to concatenate descendant text in document
 order without escaping or markup. The result can be empty. Use
 `<xsl:output method="html"/>` for HTML void elements, boolean attributes,
-UTF-8 URI escaping and charset metadata in the head. HTML is compact.
-Indentation is a hint. HTML preserves raw script and style content, so
+UTF-8 URI escaping and charset metadata in the head. HTML preserves
+raw script and style content, so
 sanitize untrusted data before using it in these contexts. HTML and text
 can serialize a sequence of results.
 
@@ -121,11 +162,12 @@ Without an explicit method, an unqualified first element named `html`
 Otherwise Formata uses XML. Set the method explicitly for HTML-only options.
 `generate-id(nodes)` returns a transformation-local identifier for the
 first node in document order or the empty string for an empty node-set.
+Omit the argument to identify the current context node.
 
 ## Scope and limits
 
 Unsupported features include non-UTF-8 output, locale-sensitive
-sorting, standalone namespace node copying, extension instructions and
+sorting, extension execution and
 `document()`. There is no implicit file access, network resolution, DTD
 processing, dynamic code execution or option to turn off output escaping.
 
@@ -179,8 +221,10 @@ transcoded to UTF-8. The expected bytes are unchanged.
 
 HTML and text require exact bytes. XML also accepts equivalent parsed
 trees, ignoring the declaration, prefix spelling, attribute order,
-namespace declarations and CDATA boundaries. The 0.15.0 baseline matches
-1,365 cases. All 325 gaps (including unsupported features and disabled
+namespace declarations and CDATA boundaries. The 0.20.0 baseline matches
+1,524 cases, up from 1,365. All 166 remaining gaps (including unsupported features and disabled
 DTDs) are tracked by name and outcome in `scripts/fixtures/xslt-gaps.txt`.
 Any change fails the check. Use `--list` to inspect the gaps or `--strict`
-to fail on every remaining gap.
+to fail on every remaining gap. Separately, the runner checks the precise
+error codes for 30 invalid `conferr/numberformaterr` stylesheets. These
+negative tests are excluded from the 1,690 output comparisons.

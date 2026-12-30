@@ -69,6 +69,19 @@ defmodule Formata.XML.XPath.Evaluator do
   defp run({:key, scope, args}, context, budget),
     do: context.lookup_key.(scope, args, context, budget)
 
+  defp run({:format_number, scope, args}, context, budget),
+    do: context.format_number.(scope, args, context, budget)
+
+  defp run({:xslt_function, name, scope, args}, context, budget),
+    do: context.xslt_function.(name, scope, args, context, budget)
+
+  defp run({:extension, name, _}, _, _),
+    do:
+      throw(
+        {:xpath_error, :unsupported_function, "extension functions are unsupported",
+         %{name: name}}
+      )
+
   defp run(:current, context, budget), do: {[Map.get(context, :current, context.id)], budget}
 
   defp run({:var, key}, context, budget) do
@@ -284,6 +297,11 @@ defmodule Formata.XML.XPath.Evaluator do
 
   defp call("position", [], context, budget), do: {context.position * 1.0, budget}
   defp call("last", [], context, budget), do: {context.size * 1.0, budget}
+
+  defp call("generate-id", [], context, budget) do
+    result = "n" <> Integer.to_string(context.id)
+    {result, Budget.string(budget, result)}
+  end
 
   defp call("generate-id", [arg], context, budget) do
     {ids, budget} = eval(arg, context, budget)

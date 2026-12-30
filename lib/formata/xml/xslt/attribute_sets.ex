@@ -33,7 +33,7 @@ defmodule Formata.XML.XSLT.AttributeSets do
   def compile(top, ctx, body) do
     entries =
       for %{tag: "attribute-set"} = node <- top do
-        unless Map.keys(node.attrs) -- ~w(name use-attribute-sets) == [],
+        unless node.forward or Map.keys(node.attrs) -- ~w(name use-attribute-sets) == [],
           do: fail(:unsupported_feature, "unsupported attribute on xsl:attribute-set")
 
         unless Enum.all?(node.children, &match?(%{tag: "attribute"}, &1)),

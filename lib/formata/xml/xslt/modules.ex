@@ -57,8 +57,9 @@ defmodule Formata.XML.XSLT.Modules do
   defp fetch(node, kind, base, path, state) do
     href = node.attrs["href"]
 
-    unless node.children == [] and map_size(node.attrs) == 1 and is_binary(href) and href != "",
-      do: fail(:invalid_stylesheet, "expected an empty stylesheet directive with href")
+    unless node.children == [] and (node.forward or map_size(node.attrs) == 1) and is_binary(href) and
+             href != "",
+           do: fail(:invalid_stylesheet, "expected an empty stylesheet directive with href")
 
     uri = resolve(base, href)
     if uri in path, do: fail(:module_cycle, "circular stylesheet reference", %{uri: uri})

@@ -3,7 +3,17 @@ defmodule Formata.XML.XSLT.Runtime do
 
   alias Formata.XML.{Attribute, Comment, Document, Element, ProcessingInstruction, XSLT}
   alias Formata.XML.XPath.{Budget, Evaluator, Index, Namespace, Values}
-  alias Formata.XML.XSLT.{AttributeSets, Compiler, Expression, Keys, Number, Result}
+
+  alias Formata.XML.XSLT.{
+    AttributeSets,
+    Compiler,
+    DecimalFormat,
+    Expression,
+    Functions,
+    Keys,
+    Number,
+    Result
+  }
 
   # Keep the XPath index, dynamic context and remaining allowance for the
   # entire transformation. A nested call never gets a fresh operation limit.
@@ -36,6 +46,8 @@ defmodule Formata.XML.XSLT.Runtime do
       depth: 0,
       current_rule: nil,
       lookup_key: &Keys.lookup/4,
+      format_number: &DecimalFormat.format/4,
+      xslt_function: &Functions.call/5,
       mode: nil
     }
 
@@ -214,6 +226,38 @@ defmodule Formata.XML.XSLT.Runtime do
 
   defp run([ins | tail], ctx, state), do: run(tail, ctx, execute(ins, ctx, Budget.charge(state)))
 
+  defp deliver(handler, event) do
+    handler.(event)
+  rescue
+    e -> XSLT.fail(:message_handler_failed, "xsl:message handler failed", %{reason: e.__struct__})
+  catch
+    :throw, _ -> XSLT.fail(:message_handler_failed, "xsl:message handler threw")
+  end
+
+  defp execute(:noop, _, state), do: state
+
+  defp execute({:fallback, name, []}, _, _) do
+    XSLT.fail(:unsupported_feature, "unavailable instruction without xsl:fallback", %{
+      name: {name.uri, name.local}
+    })
+  end
+
+  defp execute({:fallback, _, branches}, ctx, state) do
+    Enum.reduce(branches, state, fn body, s -> run(body, ctx, Budget.charge(s)) end)
+  end
+
+  defp execute({:message, terminate, body}, ctx, state) do
+    {{:fragment, text, _}, state} = binding_value({:body, body}, ctx, state)
+
+    if handler = state.limits.on_message,
+      do: deliver(handler, %{message: text, terminate: terminate})
+
+    if terminate,
+      do: XSLT.fail(:terminated, "xsl:message requested termination", %{message: text})
+
+    state
+  end
+
   defp execute(text, _, state) when is_binary(text), do: Result.emit(state, text)
 
   defp execute(:apply_imports, %{current_rule: nil}, _),
@@ -341,6 +385,30 @@ defmodule Formata.XML.XSLT.Runtime do
   defp sort(ids, [], _, state), do: {ids, state}
 
   defp sort(ids, sort, ctx, state) do
+    # Options are AVTs in the caller's context. Only select runs once per row.
+    {sort, state} =
+      Enum.map_reduce(sort, state, fn {expr, options}, state ->
+        {[type, order, first, lang], state} =
+          Enum.map_reduce(options, state, fn
+            nil, s -> {nil, s}
+            parts, s -> avt(parts, ctx, s)
+          end)
+
+        unless type in [nil, "text", "number"] and order in [nil, "ascending", "descending"] and
+                 first in [nil, "lower-first", "upper-first"],
+               do: XSLT.fail(:unsupported_feature, "unsupported sort options")
+
+        mode =
+          cond do
+            type == "number" -> :number
+            first == "upper-first" -> :upper
+            first == "lower-first" or lang != nil -> :lower
+            true -> :text
+          end
+
+        {{expr, mode, order || "ascending"}, state}
+      end)
+
     size = length(ids)
     state = Budget.charge(state, size * length(sort))
 
@@ -353,8 +421,7 @@ defmodule Formata.XML.XSLT.Runtime do
             {text, state} = Evaluator.eval({:call, "string", [expr]}, ctx, state)
             # Sort keys are strings before numerical conversion, even when
             # the XPath expression returned a boolean or a number.
-            value = if type == "number", do: Values.number(text), else: text
-            {rank(value), state}
+            sort_key(text, type, state)
           end)
 
         {{id, values}, state}
@@ -362,6 +429,25 @@ defmodule Formata.XML.XSLT.Runtime do
 
     rows = Enum.sort(rows, fn {_, a}, {_, b} -> before?(a, b, sort) end)
     {Enum.map(rows, &elem(&1, 0)), state}
+  end
+
+  defp sort_key(text, :number, state), do: {rank(Values.number(text)), state}
+  defp sort_key(text, :text, state), do: {rank(text), state}
+
+  # Unicode case mapping gives deterministic primary weights without
+  # depending on the host locale. Case differences only break ties.
+  defp sort_key(text, mode, state) do
+    folded = String.downcase(text)
+    # Some lowercase letters precede their uppercase mapping in Unicode.
+    # Use explicit case weights instead of reversing the original bytes.
+    lower = if mode == :lower, do: 0, else: 1
+
+    tie =
+      for <<cp::utf8 <- text>>, into: <<>> do
+        if String.downcase(<<cp::utf8>>) == <<cp::utf8>>, do: <<lower>>, else: <<1 - lower>>
+      end
+
+    {rank({folded, tie}), Budget.string(state, folded)}
   end
 
   defp rank(:nan), do: {0, 0}
@@ -406,8 +492,8 @@ defmodule Formata.XML.XSLT.Runtime do
       %Attribute{name: name, value: value} ->
         Result.attribute(state, name, value)
 
-      %Namespace{} ->
-        XSLT.fail(:unsupported_feature, "standalone namespace copying is unsupported")
+      %Namespace{} = node ->
+        Result.namespace(state, node)
 
       node ->
         Result.emit(state, node)

@@ -8,14 +8,14 @@ defmodule Formata.XML.XSLT.Number do
   @options ~w(format lang letter-value grouping-separator grouping-size)
   @allowed ~w(level count from value) ++ @options
 
-  def compile(%{attrs: attrs, children: children}, ctx) do
+  def compile(%{attrs: attrs, children: children} = node, ctx) do
     level = attrs["level"] || "single"
 
     if children != [] or level not in ~w(single multiple any),
       do:
         fail(:invalid_stylesheet, "expected empty xsl:number with level single, multiple or any")
 
-    if Map.keys(attrs) -- @allowed != [],
+    if not node.forward and Map.keys(attrs) -- @allowed != [],
       do: fail(:unsupported_feature, "unsupported attribute on xsl:number")
 
     expr = if v = attrs["value"], do: Expression.parse(v, ctx)
@@ -25,16 +25,24 @@ defmodule Formata.XML.XSLT.Number do
     {expr, level, count, from, options}
   end
 
-  def execute({expr, level, count, from, options}, ctx, state, avt) do
-    {list, state} =
-      if is_nil(expr) do
-        positions(level, count, from, ctx, state)
-      else
-        {n, state} = Evaluator.eval({:call, "number", [expr]}, ctx, state)
-        value = if is_float(n), do: trunc(Numbers.integral("round", n)), else: n
-        {[value], state}
-      end
+  def execute({nil, level, count, from, options}, ctx, state, avt) do
+    {list, state} = positions(level, count, from, ctx, state)
+    format_positions(list, options, ctx, state, avt)
+  end
 
+  def execute({expr, _, _, _, options}, ctx, state, avt) do
+    {n, state} = Evaluator.eval({:call, "number", [expr]}, ctx, state)
+
+    # XSLT 1.0 §7.7, erratum E24. Recover with the XPath string value
+    # before rounding or evaluating any formatting attributes.
+    if is_float(n) and n >= 0.5 do
+      format_positions([trunc(Numbers.integral("round", n))], options, ctx, state, avt)
+    else
+      Result.emit(state, Numbers.string(n))
+    end
+  end
+
+  defp format_positions(list, options, ctx, state, avt) do
     {opts, state} =
       Enum.map_reduce(options, state, fn {key, parts}, state ->
         {value, state} = avt.(parts, ctx, state)
@@ -199,7 +207,6 @@ defmodule Formata.XML.XSLT.Number do
 
   defp grouping(_, _), do: nil
 
-  defp render(n, _, _) when is_atom(n) or n < 0, do: Numbers.string(n)
   defp render(n, <<c>>, _) when n > 0 and c in [?A, ?a], do: alphabet(n, c, "")
   defp render(n, "I", _) when n in 1..4999, do: roman(n)
   defp render(n, "i", _) when n in 1..4999, do: String.downcase(roman(n), :ascii)

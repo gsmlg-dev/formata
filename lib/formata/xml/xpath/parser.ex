@@ -135,10 +135,8 @@ defmodule Formata.XML.XPath.Parser do
   defp path([{{:name, nil, name}, offset}, {"(", _} | rest], state)
        when not is_map_key(@kinds, name) do
     arity =
-      case {state.dialect, name} do
-        {:xslt, "key"} -> 2..2
-        {:xslt, "generate-id"} -> 1..1
-        {:xslt, "current"} -> 0..0
+      case state.dialect do
+        :xslt -> Formata.XML.XSLT.Functions.arity(name)
         _ -> Values.arity(name)
       end
 
@@ -162,12 +160,40 @@ defmodule Formata.XML.XPath.Parser do
 
     expr =
       case name do
-        "key" -> {:key, state.namespaces, args}
-        "current" -> :current
-        _ -> {:call, name, args}
+        "key" ->
+          {:key, state.namespaces, args}
+
+        "format-number" ->
+          {:format_number, state.namespaces, args}
+
+        f
+        when f in ~w(system-property function-available element-available unparsed-entity-uri) ->
+          {:xslt_function, f, state.namespaces, args}
+
+        "current" ->
+          :current
+
+        _ ->
+          {:call, name, args}
       end
 
     filter(expr, rest, state)
+  end
+
+  # An extension may be guarded by function-available(). Only a call
+  # that is actually evaluated is an error. No extension code is loaded.
+  defp path([{{:name, prefix, local}, offset}, {"(", _} | rest], %{dialect: :xslt} = state)
+       when is_binary(prefix) and is_binary(local) do
+    uri = namespace(prefix, offset, state)
+    nested = nest(state, offset)
+
+    {args, rest} =
+      case rest do
+        [{")", _} | tail] -> {[], tail}
+        _ -> arguments(rest, nested, [])
+      end
+
+    filter({:extension, {uri, local}, args}, rest, state)
   end
 
   defp path([{{:name, prefix, local}, offset}, {"(", _} | _], state)

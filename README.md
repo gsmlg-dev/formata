@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.19.0"}
+    {:formata, "~> 0.20.0"}
   ]
 end
 ```
@@ -604,8 +604,10 @@ single-root XML result tree. For serialized output, use `xsl:output` with
 `method="xml"`, `method="html"` or `method="text"`. An unqualified HTML root
 can also select HTML automatically.
 Imports and includes require a caller-supplied resolver at compile time.
-Stylesheets support keys, numbering and attribute sets. External document
-access through `document()` and extension functions remain disabled.
+Stylesheets support keys, numbering, decimal formats, attribute sets and
+namespace aliases. Use `on_message:` to receive `xsl:message` events and
+`xsl:fallback` for unavailable extensions. External document access through
+`document()` and extension execution remain disabled.
 See the [XSLT guide](docs/xslt.md) for supported instructions and limits.
 
 ### Canonical XML

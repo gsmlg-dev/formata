@@ -373,6 +373,10 @@ that interpreter to include it. The library has no Python runtime dependency.
 ### XSLT
 
 `Formata.XML.XSLT` compiles each stylesheet into an immutable program.
+Each module starts with its own namespace and extension bindings.
+Literal stylesheets compile to a root template. Unavailable instructions
+retain only their direct fallback sequences. Decimal formats are indexed
+by expanded name and namespace aliases by source URI and import rank.
 XPath expressions use the namespace scope at the instruction that declares
 them. The compiler splits union patterns into branches so each has its own
 priority. For each source document the runtime builds one XPath index and
@@ -391,7 +395,9 @@ the original node positions before updating the iteration context. A
 result tree fragment retains its nodes for copying and its text for XPath.
 
 The result builder accumulates namespace bindings and attributes before
-children. The document API and XML method validate with the XML encoder.
+children. The document API and XML method share the XML encoder. CDATA,
+indentation and the external document type identifier are serialization
+settings. They leave the result tree unchanged and count toward its byte limit.
 HTML and text serialize directly from ordered result nodes, counting output
 bytes as they go. The runtime shares one operation budget across all
 XPath evaluations and template calls. Resolution of includes and
