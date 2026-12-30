@@ -82,11 +82,36 @@ defmodule Formata.Schema.XMLSchema.Node do
     allow(node, [])
 
     Enum.each(node.raw.children, fn
-      %Element{name: %Name{uri: @xsd, local: tag}} when tag in ["appinfo", "documentation"] -> :ok
-      %Element{} -> fail(node, :invalid_schema, "unexpected component in annotation")
-      %CDATA{value: text} -> whitespace!(node, text)
-      text when is_binary(text) -> whitespace!(node, text)
-      _ -> :ok
+      %Element{name: %Name{uri: @xsd, local: tag}} = item
+      when tag in ["appinfo", "documentation"] ->
+        Enum.each(item.attributes, fn
+          %{name: %Name{uri: @xml, local: "lang"}, value: lang} when tag == "documentation" ->
+            {:ok, type} = Formata.Schema.XMLSchema.Simple.builtin("language")
+
+            unless match?({:ok, _}, Formata.Schema.XMLSchema.Simple.parse(type, lang)),
+              do: fail(node, :invalid_schema, "invalid xml:lang on documentation")
+
+          %{name: %Name{uri: nil, local: "source"}} ->
+            :ok
+
+          %{name: %Name{uri: ns}} when ns in [nil, @xsd] ->
+            fail(node, :invalid_schema, "invalid attribute on #{tag}")
+
+          _ ->
+            :ok
+        end)
+
+      %Element{} ->
+        fail(node, :invalid_schema, "unexpected component in annotation")
+
+      %CDATA{value: text} ->
+        whitespace!(node, text)
+
+      text when is_binary(text) ->
+        whitespace!(node, text)
+
+      _ ->
+        :ok
     end)
   end
 
@@ -136,7 +161,6 @@ defmodule Formata.Schema.XMLSchema.Node do
         unless key in keys do
           code =
             if key in @unsupported_attributes or
-                 (key == "fixed" and node.tag not in ["element", "attribute"]) or
                  (key == "targetNamespace" and node.tag in ["element", "attribute"]),
                do: :unsupported_attribute,
                else: :invalid_schema
@@ -228,8 +252,12 @@ defmodule Formata.Schema.XMLSchema.Node do
   def unsupported(%{tag: tag} = node) when tag in @components,
     do: fail(node, :invalid_schema, "misplaced XSD component #{tag}")
 
+  def unsupported(%{tag: tag} = node)
+      when tag in ~w(assert assertion alternative openContent defaultOpenContent override explicitTimezone minScale maxScale),
+      do: fail(node, :unsupported_component, "unsupported XSD 1.1 component #{tag}")
+
   def unsupported(node),
-    do: fail(node, :unsupported_component, "unsupported or misplaced XSD component #{node.tag}")
+    do: fail(node, :invalid_schema, "unknown XSD component #{node.tag}")
 
   def fail(node, code, message, details \\ %{}) do
     throw(

@@ -37,6 +37,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       dependency_depth: 0,
       limits: limits,
       pending: [],
+      inline_types: [],
       element_types: %{},
       remaining: limits.max_components
     }
@@ -72,7 +73,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     cache =
       if map_size(env.identities) == 0, do: env.cache, else: Map.put(env.cache, :identities, true)
 
-    {:ok, cache}
+    {:ok, Map.put(cache, :lexical_mode, limits.lexical_mode)}
   catch
     {:xsd_failure, error} -> {:error, [error]}
   end
@@ -81,16 +82,35 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     Enum.reduce(items, Map.put(env, :groups, groups), fn node, env ->
       elem(lookup(key(node, node.context.target), node, env), 1)
     end)
+    |> compile_inline_types()
+  end
+
+  # An element boundary permits structural recursion. Its anonymous type
+  # may derive from the surrounding named type or reuse an enclosing
+  # model group. Finish those declarations before following these links.
+  # Every declaration still compiles once, even when unreachable.
+  defp compile_inline_types(%{inline_types: []} = env), do: env
+
+  defp compile_inline_types(%{inline_types: [{key, node} | rest]} = env) do
+    {compiled, env} = type(node, %{env | inline_types: rest}, false)
+    compile_inline_types(%{env | cache: Map.put(env.cache, key, compiled)})
   end
 
   defp register(node, entries, target) do
     key = key(node, target)
 
-    if Map.has_key?(entries, key),
+    if Map.has_key?(entries, key) or reserved_type?(key),
       do: Node.fail(node, :duplicate_declaration, "duplicate global #{node.tag}")
 
     Map.put(entries, key, node)
   end
+
+  # A schema may use the schema namespace, but built-in types are
+  # already declared there and cannot be shadowed.
+  defp reserved_type?({:type, {@xsd, name}}) when is_binary(name),
+    do: name == "anyType" or Simple.builtin(name) != :error
+
+  defp reserved_type?(_), do: false
 
   defp key(node, target) do
     kind =
@@ -107,7 +127,9 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     {kind, Redefine.name(node, target)}
   end
 
-  defp lookup({:type, {@xsd, _} = key}, node, env), do: {builtin(node, key), env}
+  defp lookup({:type, {@xsd, _} = key}, node, env)
+       when not is_map_key(env.registry, {:type, key}),
+       do: {builtin(node, key, env), env}
 
   defp lookup(key, node, env) do
     key = Redefine.reference(node, key)
@@ -148,19 +170,19 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     end)
   end
 
-  defp builtin(_, {@xsd, "anyType"}), do: %{kind: :any}
+  defp builtin(_, {@xsd, "anyType"}, _), do: %{kind: :any}
 
-  defp builtin(node, {@xsd, name}) do
-    case Simple.builtin(name) do
+  defp builtin(node, {@xsd, name}, env) do
+    case Simple.builtin(name, env.limits.lexical_mode) do
       {:ok, type} -> type
-      :error -> Node.fail(node, :unsupported_type, "unknown or unsupported XSD type #{name}")
+      :error -> Node.fail(node, :unresolved_reference, "unknown XSD 1.0 type #{name}")
     end
   end
 
   defp reference(node, key, env) do
     case key do
-      {@xsd, _} ->
-        builtin(node, key)
+      {@xsd, _} when not is_map_key(env.registry, {:type, key}) ->
+        builtin(node, key, env)
 
       _ ->
         fetch(env, {:type, key}, node)
@@ -169,6 +191,7 @@ defmodule Formata.Schema.XMLSchema.Compiler do
   end
 
   def resolve({:named, key}, cache), do: Map.fetch!(cache, {:type, key})
+  def resolve({:inline, _, _} = key, cache), do: Map.fetch!(cache, key)
   def resolve(type, _), do: type
 
   defp simple(node, text, env) do
@@ -306,7 +329,8 @@ defmodule Formata.Schema.XMLSchema.Compiler do
     values =
       Enum.map(facets, fn facet ->
         if facet.tag not in @facets, do: Node.unsupported(facet)
-        Node.allow(facet, ["value"])
+        keys = if facet.tag in ["pattern", "enumeration"], do: ["value"], else: ["value", "fixed"]
+        Node.allow(facet, keys)
         Node.empty(facet)
         value = Node.get!(facet, "value")
 
@@ -316,7 +340,8 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       end)
 
     env = charge(env, node, length(values))
-    type = unwrap(node, Simple.restrict(base, values))
+    fixed = for f <- facets, Node.boolean(f, "fixed"), do: f.tag
+    type = unwrap(node, Simple.restrict(base, values, fixed, env.limits.lexical_mode))
     # Charge generated automata only once, on the restriction that adds
     # them. Small source patterns can expand to thousands of transitions.
     env =
@@ -364,6 +389,10 @@ defmodule Formata.Schema.XMLSchema.Compiler do
 
         {nil, []} ->
           {%{kind: :any}, {@xsd, "anyType"}, env}
+
+        {nil, [%{tag: "complexType"} = child]} when not global? ->
+          key = {:inline, child.context.target, child.path}
+          {key, node.path, %{env | inline_types: [{key, child} | env.inline_types]}}
 
         {nil, [%{tag: tag} = child]} when tag in @types ->
           {inline, env} = type(child, env, false)
@@ -438,6 +467,9 @@ defmodule Formata.Schema.XMLSchema.Compiler do
         Node.allow(node, ~w(name type fixed default) ++ local)
         name = declared_name(node, :attribute, global?)
         if elem(name, 1) == "xmlns", do: invalid(node, "xmlns is reserved")
+
+        if elem(name, 0) == "http://www.w3.org/2001/XMLSchema-instance",
+          do: invalid(node, "attribute declarations cannot target the instance namespace")
 
         {type, env} =
           case {node.attrs["type"], Node.children(node)} do
@@ -537,6 +569,14 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       if simple?, do: simple_content(step, base, children, env), else: {nil, children, env}
 
     {model, attrs, wildcard, env} = parts(step, children, env, not simple?)
+
+    # An extension with empty effective content inherits the complete
+    # content type, including a complex base with simple content (§3.4.2).
+    {simple?, text} =
+      if not simple? and step.tag == "extension" and is_nil(model) and not mixed and
+           not is_nil(Map.get(base, :simple)),
+         do: {true, base.simple},
+         else: {simple?, text}
 
     {model, attrs, wildcard, mixed} =
       case step.tag do
@@ -808,11 +848,11 @@ defmodule Formata.Schema.XMLSchema.Compiler do
       {:ok, {:decimal, 1, "", ""}} ->
         0
 
-      {:ok, {:decimal, 1, digits, ""}} when byte_size(digits) <= 18 ->
+      {:ok, {:decimal, 1, digits, ""}} when byte_size(digits) <= 64 ->
         String.to_integer(digits)
 
       {:ok, {:decimal, 1, _, _}} ->
-        Node.fail(node, :limit_exceeded, "occurrence bound exceeds 18 digits")
+        Node.fail(node, :limit_exceeded, "occurrence bound exceeds 64 digits")
 
       _ ->
         invalid(node, "invalid occurrence bound")

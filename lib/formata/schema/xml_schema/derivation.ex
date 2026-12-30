@@ -13,6 +13,7 @@ defmodule Formata.Schema.XMLSchema.Derivation do
     "NCName" => "Name",
     "ID" => "NCName",
     "IDREF" => "NCName",
+    "ENTITY" => "NCName",
     "integer" => "decimal",
     "nonPositiveInteger" => "integer",
     "negativeInteger" => "nonPositiveInteger",

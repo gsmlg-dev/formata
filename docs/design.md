@@ -159,6 +159,12 @@ without a target namespace can be included in multiple namespaces. Cyclic
 includes terminate because the compiler marks each pair before visiting
 its dependencies.
 
+An application can provide trusted `:schema_locations` pairs to supply
+missing namespaces through the same resolver. Instances cannot trigger
+resolution. A resolver can explicitly return `:unavailable` for a missing
+resource. Missing declarations are still errors, and a redefinition with
+replacements always requires its source.
+
 Redefinitions are applied in dependency order. The previous definition
 receives a private name so that only the replacement's derivation step
 or single group self-reference can select it. All other references see
@@ -166,7 +172,9 @@ the replacement. Independent conflicting replacements fail compilation.
 
 The compiler registers elements, attributes, groups, notations and types
 by expanded name. It checks unused declarations and keeps
-recursive elements as symbolic links. Cycles in group references or type
+recursive elements as symbolic links. Anonymous complex types at element
+boundaries are compiled after the surrounding groups and types have
+been registered. Cycles in group references or type
 derivation fail compilation. The validator checks the actual type against
 the declared type, its derivation chain and blocked methods.
 
@@ -188,7 +196,9 @@ For identity constraints, the validator builds a temporary view of typed
 values including defaulted attributes. Per-element key tables are built
 before checking references, so document order does not constrain references.
 ID and IDREF checks span the document. No per-instance state survives a
-validation call. The compiled schema does not retain the resolver.
+validation call. ENTITY and ENTITIES checks use caller-supplied names in
+`:unparsed_entities`. The compiled schema retains neither that set nor
+the resolver.
 
 Simple types separate lexical checks from value comparisons. For example,
 an integer fixed at `7` accepts `007` and retains the original text. Integer
@@ -207,7 +217,10 @@ escapes use the XML 1.0 Second Edition ranges referenced by
 [XSD 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/). The underlying XML
 parser retains its Fifth Edition rules. Block escapes use Unicode 15.1
 ranges with historical XSD names and endpoints, including both ranges
-of `IsSpecials`. General categories use the runtime Unicode tables.
+of `IsSpecials`. General categories use the runtime Unicode tables by default.
+Compiling with `lexical_mode: :legacy` switches to Unicode 3.2 categories,
+permits selected historical pattern forms and accepts `--MM--` for gMonth.
+This option does not change resource resolution or root validation.
 Validation never mutates the tree or inserts defaults.
 
 XML input limits apply to both schemas and instances. Compilation defaults

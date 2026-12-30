@@ -20,15 +20,21 @@ defmodule Formata.Schema.XMLSchema.Validator do
   @xsi "http://www.w3.org/2001/XMLSchema-instance"
   @xsd "http://www.w3.org/2001/XMLSchema"
 
-  def validate(root, cache, remaining) do
+  def validate(root, cache, limits) do
     name = key(root)
-    decl = Map.get(cache, {:element, name})
+
+    decl =
+      Map.get(cache, {:element, name}) ||
+        if limits.allow_xsi_type_root and Enum.any?(root.attributes, &(key(&1) == {@xsi, "type"})),
+          do: implicit(nil)
 
     if is_nil(decl),
       do: fail([], nil, :unknown_element, "no global declaration for root", %{name: name})
 
-    {remaining, projected} = visit(root, decl, cache, Namespaces.initial(), [], remaining)
-    if projected, do: IDs.projected(projected, remaining)
+    {remaining, projected} =
+      visit(root, decl, cache, Namespaces.initial(), [], limits.max_operations)
+
+    if projected, do: IDs.projected(projected, remaining, limits.unparsed_entities)
     :ok
   catch
     {:invalid_instance, error} -> {:error, [error]}
@@ -220,10 +226,10 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
   defp find_type({@xsd, "anyType"}, _), do: %{kind: :any}
 
-  defp find_type({@xsd, name}, _) do
-    case Simple.builtin(name) do
+  defp find_type({@xsd, name}, cache) do
+    case Simple.builtin(name, cache.lexical_mode) do
       {:ok, type} -> type
-      :error -> nil
+      :error -> Map.get(cache, {:type, {@xsd, name}})
     end
   end
 
@@ -283,7 +289,8 @@ defmodule Formata.Schema.XMLSchema.Validator do
             _ ->
               rule =
                 cond do
-                  Map.has_key?(rules, name) ->
+                  Map.has_key?(rules, name) and
+                      (rules[name].use != "prohibited" or not Wildcard.allows?(wildcard, name)) ->
                     rules[name]
 
                   type.kind == :any ->
@@ -318,7 +325,8 @@ defmodule Formata.Schema.XMLSchema.Validator do
 
                 _ ->
                   {check_value(rule.type, text, rule, at, scope),
-                   not Map.has_key?(rules, name) and IDs.id?(rule.type)}
+                   (not Map.has_key?(rules, name) or rules[name].use == "prohibited") and
+                     IDs.id?(rule.type)}
               end
           end
 

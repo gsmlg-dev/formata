@@ -16,7 +16,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.11.0"}
+    {:formata, "~> 0.12.0"}
   ]
 end
 ```
@@ -257,15 +257,21 @@ and preserves the input tree. An empty path refers to the root element.
 
 For `xs:include`, `xs:import` or `xs:redefine`, supply a compile-time `resolver`.
 It receives a map with `kind`, `namespace`, `base_uri`, `location` and `uri`
-and returns `{:ok, source}` or `{:error, reason}`. See
+and returns `{:ok, source}`, `:unavailable` or `{:error, reason}`. See
 `Formata.Schema.XMLSchema` for a catalog example. Formata never opens files
 or URLs automatically. It ignores schema location hints in instances.
 
 The [XML input limits](#xml-documents-and-streaming) apply to both inputs.
 Compilation shares the byte budget across schemas and defaults to
 `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.
-Validation defaults to `max_operations: 2_000_000`. This XSD 1.0 subset
-excludes entity types and XSD 1.1 assertions. See the
+Validation defaults to `max_operations: 2_000_000`. For `xs:ENTITY` and
+`xs:ENTITIES`, pass a trusted set of declared names as `:unparsed_entities`
+at validation time. DTDs remain disabled.
+
+The default `lexical_mode: :standard` uses current runtime character categories.
+Compile with `lexical_mode: :legacy` for historical Unicode 3.2 categories,
+older regular expression syntax and the original `--MM--` form of `xs:gMonth`.
+XSD 1.1 assertions remain unsupported. See the
 [W3C regression profile](docs/xsd-conformance.md) for scope and known gaps.
 
 ## Pure validation versus casting

@@ -16,10 +16,21 @@ defmodule XSDConformance do
     msMeta/Element_w3c.xml msMeta/Notations_w3c.xml msMeta/Regex_w3c.xml
   )
   @added_selection "9e048724487ea5376b62257a9c598e7e81fdcc213b542289eb2aa35e13e227f5"
-  @catalogs @original ++ @added
+  @expanded ~w(
+    nistMeta/NISTXMLSchemaDatatypes.testSet
+    sunMeta/suntest.testSet sunMeta/AGroupDef.testSet sunMeta/AttrDecl.testSet
+    sunMeta/AttrUse.testSet sunMeta/MGroup.testSet sunMeta/MGroupDef.testSet
+    sunMeta/SType.testSet msMeta/Additional_w3c.xml msMeta/Annotations_w3c.xml
+    msMeta/AttributeGroup_w3c.xml msMeta/Attribute_w3c.xml msMeta/DataTypes_w3c.xml
+    msMeta/Errata10_w3c.xml msMeta/Group_w3c.xml msMeta/ModelGroups_w3c.xml
+    msMeta/Particles_w3c.xml msMeta/SimpleType_w3c.xml
+  )
+  @expanded_selection "34233f2f45914a7e9a46b647579b3153e5db327c78f66fe9b257f399a8d84187"
+  @catalogs @original ++ @added ++ @expanded
   @ns "http://www.w3.org/XML/2004/xml-schema-test-suite/"
   @href {"http://www.w3.org/1999/xlink", "href"}
   @baseline Path.join(__DIR__, "fixtures/xsd-gaps.txt")
+  @legacy_baseline Path.join(__DIR__, "fixtures/xsd-gaps-legacy.txt")
 
   # Only reviewed XSD diagnostics can establish invalidity. This excludes
   # malformed XML (including parse errors remapped to :schema), unavailable
@@ -29,31 +40,38 @@ defmodule XSDConformance do
     invalid_identity_constraint invalid_identity_xpath invalid_import
     invalid_name invalid_schema missing_attribute namespace_mismatch
     namespace_not_imported unresolved_reference invalid_pattern invalid_qname
-    pattern reference_cycle type
+    pattern reference_cycle type invalid_type inconsistent_declaration invalid_facet
   )a
   @instance_errors ~w(
     abstract_element abstract_type duplicate_id duplicate_key duplicate_unique fixed invalid_identity_field
     invalid_xsi_type missing_element missing_key multiple_identity_fields
     max_exclusive min_inclusive nil_content not_nillable pattern required type unexpected_attribute unexpected_element unexpected_text
-    unknown_element unresolved_idref unresolved_keyref
+    unknown_element unresolved_idref unresolved_keyref multiple_id_attributes prohibited
+    enumeration length min_length max_length min_exclusive max_inclusive total_digits fraction_digits
   )a
 
   def run(args) do
-    {opts, paths} = OptionParser.parse!(args, strict: [strict: :boolean, list: :boolean])
+    {opts, paths} =
+      OptionParser.parse!(args, strict: [strict: :boolean, list: :boolean, legacy: :boolean])
 
     unless length(paths) == 1,
-      do: raise("Usage: check_xsd_conformance.exs [--strict] [--list] xsts-2007-06-20.tar.gz")
+      do:
+        raise(
+          "Usage: check_xsd_conformance.exs [--strict] [--legacy] [--list] xsts-2007-06-20.tar.gz"
+        )
 
     [archive] = paths
     files = resources(archive)
-    original = Enum.flat_map(@original, &groups(&1, files))
-    added = Enum.flat_map(@added, &groups(&1, files))
-    :erlang.garbage_collect()
-    verify_selection(original, 2_562, @original_selection)
-    verify_selection(added, 4_572, @added_selection)
+    mode = if opts[:legacy], do: :legacy, else: :standard
+    IO.puts(:stderr, "XSD profile: #{mode}")
 
-    results =
-      run_profile("0.9 catalogs", original, files) ++ run_profile("0.10 additions", added, files)
+    profiles = [
+      {"0.9 catalogs", @original, 2_562, @original_selection},
+      {"0.10 additions", @added, 4_572, @added_selection},
+      {"0.12 additions", @expanded, 31_192, @expanded_selection}
+    ]
+
+    results = Enum.flat_map(profiles, &run_profile(&1, files, mode))
 
     gaps = Enum.reject(results, &match?({_, _, :pass}, &1))
     lines = Enum.sort(for {id, expected, status} <- gaps, do: "#{id} #{expected} #{status}")
@@ -83,7 +101,8 @@ defmodule XSDConformance do
       "#{length(results) - length(gaps)}/#{length(results)} matched, #{length(gaps)} gaps"
     )
 
-    baseline = @baseline |> File.read!() |> String.split("\n", trim: true)
+    file = if opts[:legacy], do: @legacy_baseline, else: @baseline
+    baseline = file |> File.read!() |> String.split("\n", trim: true)
 
     if lines != baseline do
       Enum.each(lines -- baseline, &IO.puts(:stderr, "+ " <> &1))
@@ -94,14 +113,17 @@ defmodule XSDConformance do
     if opts[:strict] && gaps != [], do: System.halt(1)
   end
 
-  defp run_profile(name, groups, files) do
-    results = Enum.flat_map(groups, &evaluate(&1, files))
+  defp run_profile({name, catalogs, count, fingerprint}, files, mode) do
+    groups = Enum.flat_map(catalogs, &groups(&1, files))
+    verify_selection(groups, count, fingerprint)
+    :erlang.garbage_collect()
+    results = Enum.flat_map(groups, &evaluate(&1, files, mode))
     matched = Enum.count(results, &match?({_, _, :pass}, &1))
     IO.puts(:stderr, "#{name}  #{matched}/#{length(results)} matched")
     results
   end
 
-  # No extraction on disk. Every resolver lookup is an exact key in this map,
+  # No extraction on disk. Every resolver lookup is an exact key in this table,
   # even for tests containing absolute file or HTTP schema locations.
   defp resources(path) do
     # Mix may prune unused OTP applications when running without compilation.
@@ -109,11 +131,14 @@ defmodule XSDConformance do
     if File.stat!(path).size != 4_367_182, do: raise("Expected W3C xsts-2007-06-20.tar.gz")
     bytes = File.read!(path)
     if digest(bytes) != @sha256, do: raise("Expected W3C xsts-2007-06-20.tar.gz")
+    # Keep archive entries off the evaluator's process heap. In particular
+    # GC of a large test instance should not copy the catalog index.
+    files = :ets.new(:xsd_fixtures, [:set, :private])
     z = :zlib.open()
 
     try do
       :ok = :zlib.inflateInit(z, 31)
-      files = inflate(z, bytes, {"", nil, %{}})
+      ^files = inflate(z, bytes, {"", nil, files})
       :ok = :zlib.inflateEnd(z)
       files
     after
@@ -164,10 +189,13 @@ defmodule XSDConformance do
   defp field(bytes), do: hd(:binary.split(bytes, <<0>>))
 
   defp keep(files, "xmlschema2006-11-06/" <> name, contents) do
-    if String.starts_with?(name, ["sunData/", "msData/"]) or name in @catalogs,
-      do: Map.put(files, @base <> name, :binary.copy(contents)),
-      else: files
+    if String.starts_with?(name, ["sunData/", "msData/", "nistData/"]) or name in @catalogs,
+      do: :ets.insert(files, {@base <> name, :binary.copy(contents)})
+
+    files
   end
+
+  defp fetch!(files, key), do: :ets.lookup_element(files, key, 2)
 
   defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
@@ -175,9 +203,9 @@ defmodule XSDConformance do
     uri = @base <> catalog
     [vendor, file] = Path.split(catalog)
     set = String.trim_trailing(vendor, "Meta") <> "." <> hd(String.split(file, ["_", "."]))
-    {:ok, doc} = XML.decode(Map.fetch!(files, uri), max_nodes: 300_000)
+    content = fetch!(files, uri)
 
-    for group <- nodes(doc, "testGroup"),
+    for group <- catalog_groups(content),
         [schema] <- [nodes(group, "schemaTest")],
         accepted?(schema),
         [entry] <- [nodes(schema, "schemaDocument")] do
@@ -191,6 +219,40 @@ defmodule XSDConformance do
 
       {check(id, schema, entry, uri), instances}
     end
+  end
+
+  defp events(content) do
+    chunks =
+      Stream.unfold(content, fn
+        "" -> nil
+        <<chunk::binary-size(16_384), rest::binary>> -> {chunk, rest}
+        rest -> {rest, ""}
+      end)
+
+    XML.Stream.decode_stream(chunks, max_nodes: 500_000, max_attributes: 2_048)
+  end
+
+  # The NIST catalog is 9 MiB and has over 23,000 verdicts. Retain
+  # one group at a time, including independent namespace declarations.
+  defp catalog_groups(content) do
+    content
+    |> events()
+    |> Stream.transform(nil, fn
+      {:ok, {:start_element, %{name: %{uri: @ns, local: "testGroup"}}} = start}, nil ->
+        {[], XML.Builder.push(%XML.Builder{}, start)}
+
+      {:ok, _}, nil ->
+        {[], nil}
+
+      {:ok, event}, builder ->
+        case XML.Builder.push(builder, event) do
+          %{stack: [], root: group} -> {[group], nil}
+          pending -> {[], pending}
+        end
+
+      {:error, errors}, _ ->
+        raise "Invalid W3C test catalog: #{inspect(errors)}"
+    end)
   end
 
   defp nodes(node, name), do: XML.children(node, {@ns, name})
@@ -219,35 +281,100 @@ defmodule XSDConformance do
       do: raise("Unexpected XSD catalog selection")
   end
 
-  defp evaluate({{id, expected, uri}, instances}, files) do
+  defp evaluate({{id, expected, uri}, instances}, files, mode) do
+    # Missing catalog entries must never make an unresolved reference
+    # look like a successful rejection of an intentionally invalid schema.
+    :ets.delete(files, :missing)
+
     resolver = fn %{uri: key} ->
-      case Map.fetch(files, key) do
-        :error -> {:error, :outside_catalog}
-        found -> found
+      case :ets.lookup(files, key) do
+        [] when mode == :legacy ->
+          :ets.insert(files, {:missing, true})
+          :unavailable
+
+        [] ->
+          {:error, :outside_catalog}
+
+        [{^key, source}] ->
+          {:ok, source}
       end
     end
 
     # The largest regex fixtures produce over 100,000 XML nodes. Reclaim
     # earlier trees before decoding another large document.
-    if Enum.any?(instances, fn {_, _, input} -> byte_size(Map.fetch!(files, input)) > 100_000 end),
-       do: :erlang.garbage_collect()
+    if Enum.any?(instances, fn {_, _, input} -> byte_size(fetch!(files, input)) > 100_000 end),
+      do: :erlang.garbage_collect()
 
-    result = Schema.xml_schema(Map.fetch!(files, uri), base_uri: uri, resolver: resolver)
+    opts = [base_uri: uri, resolver: resolver, lexical_mode: mode]
+    source = fetch!(files, uri)
+    result = Schema.xml_schema(source, opts)
 
     checks =
       for {name, verdict, input} <- instances do
-        xml = Map.fetch!(files, input)
+        xml = fetch!(files, input)
 
-        case result do
+        instance_schema =
+          if mode == :legacy and match?({:ok, _}, result) do
+            case supplements(xml, input, uri, files) do
+              [] -> result
+              locations -> Schema.xml_schema(source, [schema_locations: locations] ++ opts)
+            end
+          else
+            result
+          end
+
+        case instance_schema do
           {:ok, schema} ->
-            assess(name, verdict, Formata.validate(xml, schema, max_nodes: 120_000))
+            assess(
+              name,
+              verdict,
+              Formata.validate(xml, schema,
+                max_nodes: 120_000,
+                max_attributes: 2_048,
+                allow_xsi_type_root: mode == :legacy
+              )
+            )
 
           {:error, [_ | _]} ->
             {name, verdict, :blocked}
         end
       end
 
-    [assess(id, expected, result) | checks]
+    verdict =
+      if :ets.member(files, :missing) and
+           match?({:error, [%Error{code: :unresolved_reference} | _]}, result) do
+        {id, expected, "unassessed:unresolved_reference"}
+      else
+        assess(id, expected, result)
+      end
+
+    [verdict | checks]
+  end
+
+  # Only the compatibility profile consults the root's location hints.
+  # The trusted, checksum-pinned archive is the entire allowlist.
+  defp supplements(xml, input, uri, files) do
+    root =
+      Enum.find_value(events(xml), fn
+        {:ok, {:start_element, node}} -> node
+        _ -> nil
+      end)
+
+    if root do
+      xsi = "http://www.w3.org/2001/XMLSchema-instance"
+      hints = XML.attribute(root, {xsi, "schemaLocation"}) || ""
+      other = XML.attribute(root, {xsi, "noNamespaceSchemaLocation"})
+      pairs = hints |> String.split() |> Enum.chunk_every(2, 2, :discard)
+      pairs = if other, do: [[nil, String.trim(other)] | pairs], else: pairs
+
+      for [ns, ref] <- pairs,
+          key = URI.merge(input, ref) |> to_string(),
+          key != uri,
+          :ets.member(files, key),
+          do: {ns, key}
+    else
+      []
+    end
   end
 
   defp kind(id) do

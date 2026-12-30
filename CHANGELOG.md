@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+### Added
+
+- An expanded offline W3C XSD 1.0 regression suite with 38,326 checks
+  and separate baselines for the default and legacy profiles.
+- Opt-in historical pattern syntax, Unicode 3.2 categories and gMonth
+  syntax. ENTITY and ENTITIES validation uses caller-supplied names.
+- Explicit support for supplementary schema locations, unavailable resolver
+  resources and validating an undeclared root via its `xsi:type`.
+
+### Fixed
+
+- Recursive anonymous complex types at element boundaries, simple content
+  inheritance, attribute wildcards and fixed facets across restrictions.
+- Comparisons of timezone-qualified `xs:time` values across midnight.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

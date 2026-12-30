@@ -66,7 +66,10 @@ specifications.
 
 The XSD pattern compiler includes ranges from Unicode 15.1
 [Blocks.txt](https://www.unicode.org/Public/15.1.0/ucd/Blocks.txt),
-with XSD-specific names and ranges. The Unicode License v3 notice
+with XSD-specific names and ranges. The optional legacy character
+categories are derived from Unicode 3.2
+[UnicodeData.txt](https://www.unicode.org/Public/3.2-Update/UnicodeData-3.2.0.txt).
+The Unicode License v3 notice
 is included in `lib/formata/schema/xml_schema/pattern_blocks.ex`.
 
 ## Test fixtures

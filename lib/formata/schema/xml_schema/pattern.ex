@@ -5,7 +5,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   # automaton. The only Regex operations below classify a single codepoint
   # against fixed Unicode properties. Schema text never reaches a PCRE parser.
   alias Formata.Schema.XMLSchema.Names
-  alias Formata.Schema.XMLSchema.Pattern.Blocks
+  alias Formata.Schema.XMLSchema.Pattern.{Blocks, Legacy}
   alias Formata.XML.Syntax
 
   @max_bytes 4096
@@ -17,11 +17,14 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   @type failure :: {:error, atom, String.t()}
 
   @spec compile(binary) :: {:ok, t} | failure
-  def compile(source) when is_binary(source) do
+  @spec compile(binary, :standard | :legacy) :: {:ok, t} | failure
+  def compile(source, mode \\ :standard)
+
+  def compile(source, mode) when is_binary(source) and mode in [:standard, :legacy] do
     if byte_size(source) > @max_bytes, do: limit("source exceeds 4096 bytes")
     unless Syntax.valid_chars?(source), do: invalid("invalid XML character")
 
-    {ast, rest} = expression(String.to_charlist(source), 0, [])
+    {ast, rest} = expression(String.to_charlist(source), {0, mode}, [])
     if rest != [], do: invalid("unmatched closing parenthesis")
     if size_of(ast) > @max_size, do: limit("expanded pattern exceeds 4096 units")
 
@@ -32,7 +35,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
     {__MODULE__, error} -> error
   end
 
-  def compile(_), do: {:error, :invalid_pattern, "expected a string pattern"}
+  def compile(_, _), do: {:error, :invalid_pattern, "expected a string pattern"}
 
   @spec check(t, binary) :: :ok | failure
   def check({start, states}, text) do
@@ -55,14 +58,15 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   end
 
   # Keep each branch in reverse order for the backwards compiler.
-  defp expression(_, depth, _) when depth > @max_depth, do: limit("nesting exceeds 32 levels")
+  defp expression(_, {depth, _}, _) when depth > @max_depth,
+    do: limit("nesting exceeds 32 levels")
 
-  defp expression(input, depth, branches) do
-    {pieces, rest} = branch(input, depth, [])
+  defp expression(input, state, branches) do
+    {pieces, rest} = branch(input, state, [])
     term = {:sequence, pieces}
 
     case rest do
-      [?| | tail] -> expression(tail, depth, [term | branches])
+      [?| | tail] -> expression(tail, state, [term | branches])
       _ when branches == [] -> {term, rest}
       _ -> {{:choice, [term | branches]}, rest}
     end
@@ -71,32 +75,39 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   defp branch([], _, acc), do: {acc, []}
   defp branch([c | _] = rest, _, acc) when c in [?|, ?)], do: {acc, rest}
 
-  defp branch(input, depth, acc) do
-    {atom, rest} = atom(input, depth)
-    {piece, rest} = quantify(atom, rest)
-    branch(rest, depth, [piece | acc])
+  defp branch(input, {_, mode} = state, acc) do
+    {atom, rest} = atom(input, state)
+    {piece, rest} = quantify(atom, rest, mode)
+    branch(rest, state, [piece | acc])
   end
 
-  defp atom([?( | rest], depth) do
-    case expression(rest, depth + 1, []) do
+  defp nest({depth, mode}), do: {depth + 1, mode}
+
+  defp atom([?( | rest], state) do
+    case expression(rest, nest(state), []) do
       {expr, [?) | tail]} -> {expr, tail}
       _ -> invalid("unclosed group")
     end
   end
 
-  defp atom([?[ | rest], depth), do: character(class(rest, depth + 1))
-  defp atom([?\\ | rest], _), do: character(escape(rest))
+  defp atom([?[ | rest], state), do: character(class(rest, nest(state)))
+  defp atom([?\\ | rest], {_, mode}), do: character(escape(rest, mode))
   defp atom([?. | rest], _), do: character({:dot, rest})
   defp atom([c | _], _) when c in ~c"?*+{}]", do: invalid("unexpected metacharacter")
   defp atom([c | rest], _), do: character({c, rest})
 
   defp character({test, rest}), do: {{:char, test, cost(test)}, rest}
 
-  defp quantify(atom, [?* | rest]), do: {{:repeat, atom, 0, :many}, rest}
-  defp quantify(atom, [?+ | rest]), do: {{:repeat, atom, 1, :many}, rest}
-  defp quantify(atom, [?? | rest]), do: {{:repeat, atom, 0, 1}, rest}
+  defp quantify(atom, [?* | rest], _), do: {{:repeat, atom, 0, :many}, rest}
+  defp quantify(atom, [?+ | rest], _), do: {{:repeat, atom, 1, :many}, rest}
+  defp quantify(atom, [?? | rest], _), do: {{:repeat, atom, 0, 1}, rest}
 
-  defp quantify(atom, [?{ | rest]) do
+  # Some historical schemas omit the lower bound. Parse the shorthand as
+  # {0,n} so all the usual count and expansion limits still apply.
+  defp quantify(atom, [?{, ?,, c | tail], :legacy) when c in ?0..?9,
+    do: quantify(atom, [?{, ?0, ?,, c | tail], :standard)
+
+  defp quantify(atom, [?{ | rest], _) do
     {min, rest} = count(rest)
 
     case rest do
@@ -117,7 +128,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
     end
   end
 
-  defp quantify(atom, rest), do: {atom, rest}
+  defp quantify(atom, rest, _), do: {atom, rest}
 
   defp count([c | _] = chars) when c in ?0..?9, do: digits(chars, 0)
   defp count(_), do: invalid("missing repetition count")
@@ -126,72 +137,91 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   defp digits([c | rest], n) when c in ?0..?9, do: digits(rest, n * 10 + c - ?0)
   defp digits(rest, n), do: {n, rest}
 
-  defp class(_, depth) when depth > @max_depth, do: limit("nesting exceeds 32 levels")
-  defp class([?^ | rest], depth), do: members(rest, depth, true, [])
-  defp class(rest, depth), do: members(rest, depth, false, [])
+  defp class(_, {depth, _}) when depth > @max_depth, do: limit("nesting exceeds 32 levels")
+  defp class([?^ | rest], state), do: members(rest, state, true, [])
+  defp class(rest, state), do: members(rest, state, false, [])
 
   defp members([], _, _, _), do: invalid("unclosed character class")
   defp members([?] | _], _, _, []), do: invalid("empty character class")
   defp members([?] | rest], _, neg, tests), do: {{:set, neg, tests}, rest}
 
-  defp members([?-, ?[ | rest], depth, neg, [_ | _] = tests) do
-    case class(rest, depth + 1) do
+  defp members([?-, ?[ | rest], state, neg, [_ | _] = tests) do
+    case class(rest, nest(state)) do
       {excluded, [?] | tail]} -> {{:subtract, {:set, neg, tests}, excluded}, tail}
       _ -> invalid("subtraction must end a character class")
     end
   end
 
   # A literal dash may end the positive group just before subtraction.
-  defp members([?-, ?-, ?[ | rest], depth, neg, tests),
-    do: members([?-, ?[ | rest], depth, neg, [?- | tests])
+  defp members([?-, ?-, ?[ | rest], state, neg, tests),
+    do: members([?-, ?[ | rest], state, neg, [?- | tests])
 
   defp members([?-, ?] | rest], _, neg, tests), do: {{:set, neg, [?- | tests]}, rest}
-  defp members([?- | rest], depth, neg, []), do: members(rest, depth, neg, [?-])
+  defp members([?- | rest], state, neg, []), do: members(rest, state, neg, [?-])
 
-  defp members(input, depth, neg, tests) do
-    case member(input) do
+  defp members(input, {_, mode} = state, neg, tests) do
+    case member(input, mode) do
       {first, [?-, c | _] = tail} when c in [?], ?[] ->
-        members(tail, depth, neg, [first | tests])
+        members(tail, state, neg, [first | tests])
 
       {first, [?-, ?-, ?[ | _] = tail} ->
-        members(tail, depth, neg, [first | tests])
+        members(tail, state, neg, [first | tests])
 
       {first, [?- | rest]} ->
-        case member(rest) do
-          {last, tail} when is_integer(first) and is_integer(last) and last >= first ->
-            members(tail, depth, neg, [{:range, first, last} | tests])
-
-          _ ->
-            invalid("invalid character range")
-        end
+        range(first, rest, state, neg, tests)
 
       {test, rest} ->
-        members(rest, depth, neg, [test | tests])
+        members(rest, state, neg, [test | tests])
     end
   end
 
-  defp member([?\\ | rest]), do: escape(rest)
-  defp member([c | rest]) when c not in [?-, ?[, ?]], do: {c, rest}
-  defp member(_), do: invalid("invalid character class member")
+  defp range(first, rest, {_, mode} = state, neg, tests) do
+    case member(rest, mode) do
+      {last, tail} when is_integer(first) and is_integer(last) and last >= first ->
+        after_range(tail, state, neg, [{:range, first, last} | tests])
 
-  defp escape([?n | rest]), do: {?\n, rest}
-  defp escape([?r | rest]), do: {?\r, rest}
-  defp escape([?t | rest]), do: {?\t, rest}
-  defp escape([c | rest]) when c in ~c"\\|.?*+(){}-[]^", do: {c, rest}
-  defp escape([c | rest]) when c in ~c"sSiIcCdDwW", do: {{:escape, c}, rest}
+      _ ->
+        invalid("invalid character range")
+    end
+  end
 
-  defp escape([c, ?{ | rest]) when c in [?p, ?P] do
+  # Some historical patterns use a literal dash between two explicit ranges
+  # such as [a-c-1-4]. Preserve normal subtraction and trailing dash syntax.
+  defp after_range([?-, c | tail], {_, :legacy} = state, neg, tests)
+       when c not in [?[, ?], ?-] do
+    case member([c | tail], :legacy) do
+      {first, [?- | rest]} -> range(first, rest, state, neg, [?- | tests])
+      _ -> invalid("expected a range after the hyphen")
+    end
+  end
+
+  defp after_range(tail, state, neg, tests), do: members(tail, state, neg, tests)
+
+  defp member([?\\ | rest], mode), do: escape(rest, mode)
+  defp member([c | rest], _) when c not in [?-, ?[, ?]], do: {c, rest}
+  defp member(_, _), do: invalid("invalid character class member")
+
+  defp escape([?n | rest], _), do: {?\n, rest}
+  defp escape([?r | rest], _), do: {?\r, rest}
+  defp escape([?t | rest], _), do: {?\t, rest}
+  defp escape([c | rest], _) when c in ~c"\\|.?*+(){}-[]^", do: {c, rest}
+  defp escape([c | rest], :legacy) when c in ~c"dD", do: {{:legacy, c == ?D, "Nd"}, rest}
+  defp escape([c | rest], :legacy) when c in ~c"wW", do: {{:legacy, c == ?W, :word}, rest}
+  defp escape([c | rest], _) when c in ~c"sSiIcCdDwW", do: {{:escape, c}, rest}
+
+  defp escape([c, ?{ | rest], mode) when c in [?p, ?P] do
     case Enum.split_while(rest, &(&1 != ?})) do
-      {name, [?} | tail]} -> {property(List.to_string(name), c == ?P), tail}
+      {name, [?} | tail]} -> {property(List.to_string(name), c == ?P, mode), tail}
       _ -> invalid("unclosed Unicode property")
     end
   end
 
-  defp escape(_), do: invalid("unrecognized XML Schema escape")
+  defp escape(_, _), do: invalid("unrecognized XML Schema escape")
 
-  defp property(name, neg) when name in @categories, do: {:property, neg, name}
+  defp property(name, neg, :legacy) when name in @categories, do: {:legacy, neg, name}
+  defp property(name, neg, _) when name in @categories, do: {:property, neg, name}
 
-  defp property("Is" <> name, neg) do
+  defp property("Is" <> name, neg, _) do
     case Blocks.ranges(name) do
       [] -> invalid("unknown Unicode block")
       [{lo, hi}] when not neg -> {:range, lo, hi}
@@ -199,7 +229,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
     end
   end
 
-  defp property(_, _), do: invalid("unknown Unicode general category")
+  defp property(_, _, _), do: invalid("unknown Unicode general category")
 
   defp cost({:subtract, a, b}), do: cost(a) + cost(b)
   defp cost({:set, _, tests}), do: Enum.sum_by(tests, &cost/1)
@@ -300,6 +330,7 @@ defmodule Formata.Schema.XMLSchema.Pattern do
   defp accepts?({:range, a, b}, c), do: a <= c and c <= b
   defp accepts?({:set, neg, tests}, c), do: Enum.any?(tests, &accepts?(&1, c)) != neg
   defp accepts?({:subtract, a, b}, c), do: accepts?(a, c) and not accepts?(b, c)
+  defp accepts?({:legacy, neg, category}, c), do: Legacy.matches?(category, c) != neg
   defp accepts?({:property, neg, category}, c), do: category?(category, c) != neg
   defp accepts?({:escape, k}, c) when k in ~c"SICDW", do: not accepts?({:escape, k + 32}, c)
   defp accepts?({:escape, ?s}, c), do: c in [?\s, ?\r, ?\n, ?\t]

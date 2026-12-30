@@ -14,6 +14,8 @@ defmodule Formata.Schema.XMLSchema.Simple do
             ancestors: nil,
             final: [],
             family: nil,
+            fixed: MapSet.new(),
+            lexical_mode: :standard,
             whitespace: :collapse,
             facets: %{},
             patterns: [],
@@ -23,7 +25,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   @type t :: %__MODULE__{}
   @type failure :: {:error, atom, String.t()}
-  @strings ~w(string normalizedString token language Name NCName NMTOKEN ID IDREF)
+  @strings ~w(string normalizedString token language Name NCName NMTOKEN ID IDREF ENTITY)
   @calendar ~w(duration date time dateTime gYear gMonth gDay gYearMonth gMonthDay)
   @lengths ~w(length minLength maxLength)
   @digits ~w(totalDigits fractionDigits)
@@ -36,9 +38,14 @@ defmodule Formata.Schema.XMLSchema.Simple do
   @max_bytes 64 * 1024 * 1024
   @max_items 65_536
 
+  def builtin(name, mode) do
+    with {:ok, type} <- builtin(name), do: {:ok, %{type | lexical_mode: mode}}
+  end
+
   @spec builtin(binary) :: {:ok, t} | :error
-  def builtin(name) when name in ["NMTOKENS", "IDREFS"] do
-    {:ok, item} = builtin(String.trim_trailing(name, "S"))
+  def builtin(name) when name in ["NMTOKENS", "IDREFS", "ENTITIES"] do
+    singular = if name == "ENTITIES", do: "ENTITY", else: String.trim_trailing(name, "S")
+    {:ok, item} = builtin(singular)
     {:ok, list} = list(item)
     {:ok, %{list | name: name, facets: %{"minLength" => 1}}}
   end
@@ -146,10 +153,12 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   @type facet :: {binary, binary | {binary, map, map}}
   @spec restrict(t, [facet]) :: {:ok, t} | failure
-  def restrict(%{family: :any}, _),
+  def restrict(base, facets), do: restrict(base, facets, [], :standard)
+
+  def restrict(%{family: :any}, _, _, _),
     do: {:error, :invalid_type, "cannot derive a restriction from xs:anySimpleType"}
 
-  def restrict(base, facets) do
+  def restrict(base, facets, fixed, mode) do
     grouped = Enum.group_by(facets, &elem(&1, 0), &elem(&1, 1))
 
     for {name, values} <- grouped do
@@ -169,13 +178,32 @@ defmodule Formata.Schema.XMLSchema.Simple do
     exclusive(grouped, ["maxExclusive", "maxInclusive"])
 
     type =
-      Enum.reduce(grouped, base, fn {name, values}, acc -> facet(name, values, base, acc) end)
+      Enum.reduce(grouped, %{base | lexical_mode: mode}, fn {name, values}, acc ->
+        facet(name, values, base, acc)
+      end)
+
+    # A fixed facet survives intermediate derivations. Compare its typed
+    # value, since "01" and "+1" denote the same numeric boundary.
+    for name <- base.fixed do
+      if facet_value(type, name) != facet_value(base, name),
+        do: invalid("cannot change a fixed #{name} facet")
+    end
 
     check_combination(type.facets)
-    bounded(type)
+    bounded(%{type | fixed: Enum.into(fixed, base.fixed)})
   catch
     {__MODULE__, error} -> error
   end
+
+  defp facet_value(type, "whiteSpace"), do: type.whitespace
+
+  defp facet_value(type, name) when name in ["minInclusive", "minExclusive"],
+    do: type.facets.lower
+
+  defp facet_value(type, name) when name in ["maxInclusive", "maxExclusive"],
+    do: type.facets.upper
+
+  defp facet_value(type, name), do: type.facets[name]
 
   defp allowed?(:union, name), do: name in ["pattern", "enumeration"]
   defp allowed?(:boolean, name), do: name in ["whiteSpace", "pattern"]
@@ -211,7 +239,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
     group =
       Enum.map(values, fn source ->
-        case Pattern.compile(source) do
+        case Pattern.compile(source, type.lexical_mode) do
           {:ok, pattern} -> pattern
           error -> throw({__MODULE__, error})
         end
@@ -384,6 +412,14 @@ defmodule Formata.Schema.XMLSchema.Simple do
 
   defp lexical(%{family: :integer}, s), do: Numbers.decimal(s, true)
   defp lexical(%{family: :decimal}, s), do: Numbers.decimal(s, false)
+  # The first edition used --MM--. Keep the original lexical form for
+  # pattern checks but normalize it for calendar parsing and comparison.
+  defp lexical(
+         %{name: "gMonth", lexical_mode: :legacy},
+         <<"--", mm::binary-size(2), "--", zone::binary>>
+       ),
+       do: Calendar.parse("gMonth", "--" <> mm <> zone)
+
   defp lexical(%{family: :calendar, name: name}, s), do: Calendar.parse(name, s)
   defp lexical(%{family: :ieee, name: name}, s), do: Numbers.ieee(name, s)
   defp lexical(%{name: "boolean"}, s) when s in ["true", "1"], do: {:ok, true}
@@ -410,6 +446,7 @@ defmodule Formata.Schema.XMLSchema.Simple do
   # Keep the selected union member's identity semantics until document
   # validation. A failed union arm must never publish a binding.
   defp lexical(%{name: "ID"}, s), do: valid({:id, s}, Names.valid_ncname?(s))
+  defp lexical(%{name: "ENTITY"}, s), do: valid({:entity, s}, Names.valid_ncname?(s))
   defp lexical(%{name: "IDREF"}, s), do: valid({:idref, s}, Names.valid_ncname?(s))
 
   defp lexical(%{name: "anyURI"}, s) do

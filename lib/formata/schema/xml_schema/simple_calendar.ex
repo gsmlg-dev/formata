@@ -44,8 +44,11 @@ defmodule Formata.Schema.XMLSchema.Simple.Calendar do
   def parse(kind, input) do
     with {body, offset} <- timezone(input),
          {:ok, seconds, fraction} <- instant(kind, body) do
-      utc = seconds - (offset || 0)
-      ticks = if kind == "time", do: Integer.mod(utc, @day), else: utc
+      # Compare xs:time values on the same reference date (XSD 1.0
+      # Part 2 §3.2.8). Normalize local midnight before applying the
+      # offset so the UTC instant may fall on the preceding or next day.
+      local = if kind == "time" and seconds == @day, do: 0, else: seconds
+      ticks = local - (offset || 0)
       {:ok, {:calendar, kind, offset != nil, ticks, fraction}}
     end
   end

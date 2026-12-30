@@ -328,4 +328,18 @@ defmodule Formata.Schema.XMLSchema.SimpleTest do
     assert {:error, :limit_exceeded, _} =
              Simple.parse(type("anyURI"), String.duplicate("x", 65_537))
   end
+
+  test "time zone offsets preserve the ordering across UTC midnight" do
+    time = type("time")
+    assert Simple.parse(time, "24:00:00") == Simple.parse(time, "00:00:00")
+    assert Simple.parse(time, "22:00:00Z") == Simple.parse(time, "12:00:00-10:00")
+    max = restriction(time, [{"maxInclusive", "12:00:00-10:00"}])
+    accepts(max, ["12:00:00-09:00", "22:00:00Z"], ["12:00:00-14:00"])
+
+    assert {:error, :invalid_facet, _} =
+             Simple.restrict(max, [{"maxInclusive", "12:00:00-14:00"}])
+
+    min = restriction(time, [{"minInclusive", "00:00:00Z"}])
+    accepts(min, ["00:00:00Z", "02:00:00+01:00"], ["00:30:00+01:00"])
+  end
 end

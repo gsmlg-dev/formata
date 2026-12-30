@@ -5,7 +5,6 @@ defmodule Formata.Schema.XMLSchema.Documents do
   alias Formata.XML.{Element, Namespaces}
 
   @xsd "http://www.w3.org/2001/XMLSchema"
-  @xsi "http://www.w3.org/2001/XMLSchema-instance"
   @forms ["qualified", "unqualified"]
   @directives ["include", "import", "redefine"]
   @max_location 8192
@@ -30,7 +29,31 @@ defmodule Formata.Schema.XMLSchema.Documents do
     }
 
     state = visit(key, uri, schema, size, nil, nil, state)
+    if length(limits.schema_locations) > limits.max_documents, do: limit(schema, :max_documents)
+
+    state =
+      Enum.reduce(limits.schema_locations, state, fn {namespace, loc}, state ->
+        supplement(namespace, loc, schema, uri, state)
+      end)
+
     Redefine.prepare(Enum.reverse(state.definitions), Enum.reverse(state.changes), state.links)
+  end
+
+  # Applications can supply additional, trusted documents for strict
+  # wildcards. Preserve the primary document graph and its import scopes.
+  defp supplement(namespace, loc, schema, base, state) do
+    loaded? =
+      Enum.any?(state.seen, fn {key, ns} ->
+        ns == namespace and not match?({:unavailable, _}, state.sources[key])
+      end)
+
+    if loaded? do
+      state
+    else
+      uri = location(schema, base, loc)
+      req = %{kind: :import, namespace: namespace, base_uri: base, location: loc, uri: uri}
+      load(uri, req, schema, state, false)
+    end
   end
 
   defp visit(key, uri, schema, size, req, edge, state) do
@@ -44,8 +67,8 @@ defmodule Formata.Schema.XMLSchema.Documents do
     declared = schema.attrs["targetNamespace"]
 
     if declared &&
-         (declared in ["", @xsd, @xsi] or String.contains?(declared, [" ", "\t", "\n", "\r"])),
-       do: invalid(schema, "invalid or reserved target namespace")
+         (declared == "" or String.contains?(declared, [" ", "\t", "\n", "\r"])),
+       do: invalid(schema, "invalid target namespace")
 
     target =
       if req && req.kind in [:include, :redefine] && is_nil(declared),
@@ -168,8 +191,13 @@ defmodule Formata.Schema.XMLSchema.Documents do
 
   defp load(key, %{uri: uri, namespace: namespace} = req, node, state, optional?) do
     case Map.fetch(state.sources, key) do
-      {:ok, {:unavailable, reason}} ->
+      {:ok, {:unavailable, {:error, reason}}} ->
         if optional?, do: state, else: resolution_failed(node, req, reason)
+
+      {:ok, {:unavailable, :unavailable}} ->
+        if optional? or req.kind != :redefine,
+          do: state,
+          else: resolution_failed(node, req, :unavailable)
 
       {:ok, {schema, size}} ->
         visit(key, uri, schema, size, req, node, state)
@@ -191,19 +219,30 @@ defmodule Formata.Schema.XMLSchema.Documents do
                 throw({:xsd_failure, %{error | schema_path: path ++ (error.schema_path || [])}})
             end
 
+          :unavailable when req.kind != :redefine or optional? ->
+            # XSD 1.0 §§4.2.1–3. An absent resource contributes no
+            # declarations. References still have to resolve in the registry.
+            unavailable(state, key, namespace, :unavailable)
+
+          :unavailable ->
+            resolution_failed(node, req, :unavailable)
+
           {:error, reason} when optional? ->
-            # XSD 1.0 §4.2.2 permits an unresolved, annotation-only redefine.
-            # Charge and cache a miss so repeated edges cannot bypass limits.
-            %{
-              state
-              | seen: MapSet.put(state.seen, {key, namespace}),
-                sources: Map.put(state.sources, key, {:unavailable, reason})
-            }
+            unavailable(state, key, namespace, {:error, reason})
 
           {:error, reason} ->
             resolution_failed(node, req, reason)
         end
     end
+  end
+
+  # Charge and cache a miss so repeated edges cannot bypass limits.
+  defp unavailable(state, key, namespace, reason) do
+    %{
+      state
+      | seen: MapSet.put(state.seen, {key, namespace}),
+        sources: Map.put(state.sources, key, {:unavailable, reason})
+    }
   end
 
   defp resolve(nil, _, node),
@@ -220,6 +259,9 @@ defmodule Formata.Schema.XMLSchema.Documents do
       end
 
     case result do
+      :unavailable ->
+        :unavailable
+
       {status, _} when status in [:ok, :error] ->
         result
 
@@ -227,7 +269,7 @@ defmodule Formata.Schema.XMLSchema.Documents do
         Node.fail(
           node,
           :resolution_failed,
-          "expected resolver to return {:ok, source} or {:error, reason}",
+          "expected resolver to return {:ok, source}, :unavailable or {:error, reason}",
           %{request: request}
         )
     end
@@ -243,7 +285,13 @@ defmodule Formata.Schema.XMLSchema.Documents do
   defp location(_, _, nil), do: nil
 
   defp location(node, base, loc) do
+    # xs:anyURI allows non-ASCII characters. Preserve existing escapes
+    # and pass an ASCII URI reference to the RFC 3986 resolver.
     with true <- byte_size(loc) <= @max_location,
+         loc <-
+           URI.encode(loc, &(&1 in 33..126 and &1 not in [34, 60, 62, 92, 94, 96, 123, 124, 125])),
+         false <- Regex.match?(~r/%(?![A-Fa-f0-9]{2})/, loc),
+         true <- byte_size(loc) <= @max_location,
          %{} = ref <- :uri_string.parse(loc),
          false <- Map.has_key?(ref, :fragment),
          result when is_binary(result) and byte_size(result) <= @max_location <-

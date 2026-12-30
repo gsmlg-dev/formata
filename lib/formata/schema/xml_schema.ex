@@ -28,7 +28,7 @@ defmodule Formata.Schema.XMLSchema do
     content and namespace wildcards with strict, lax or skipped assessment.
   * Simple and complex content extensions, restrictions on compatible
     particles and attributes, abstract declarations, `block`, `final`,
-    `xsi:nil` and derived `xsi:type`. The root needs a global declaration.
+    `xsi:nil` and derived `xsi:type`. The root needs a global declaration by default.
   * Transitive substitution groups for global element references. A matching
     member uses its own declaration and occupies the head's position in the
     content model, including in an `xs:all` group.
@@ -37,16 +37,18 @@ defmodule Formata.Schema.XMLSchema do
     select names without a namespace. Predicates and functions are invalid.
   * Document-wide `xs:ID`, `xs:IDREF` and `xs:IDREFS` checks. Defaulted
     attributes participate in comparisons without changing the input.
+  * `xs:ENTITY` and `xs:ENTITIES` against a caller-supplied set of unparsed
+    entity names. The validator does not load DTDs or expand entities.
 
-  Entity value types and XSD 1.1 assertions remain unsupported. Particle
+  XSD 1.1 assertions remain unsupported. Particle
   restriction checks are conservative and can reject equivalent models
   with different group structures or restrictions to abstract members.
 
   ## Composing schemas
 
   Supply a one-argument `:resolver` when compiling schemas with `xs:include`,
-  `xs:import` or `xs:redefine`. It receives a request map and returns `{:ok, source}`
-  or `{:error, reason}`. The source may be XML text, a document or an
+  `xs:import` or `xs:redefine`. It receives a request map and returns `{:ok, source}`,
+  `:unavailable` or `{:error, reason}`. The source may be XML text, a document or an
   element. All locations are untrusted input. Prefer a closed catalog.
 
       iex> root = ~s(<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="parts/n.xsd"/></xs:schema>)
@@ -72,6 +74,18 @@ defmodule Formata.Schema.XMLSchema do
   implicit file or network access. Resolution runs once per identifier
   during compilation. The compiled schema omits the callback and ignores
   instance schema location hints.
+
+  Use `:unavailable` for a missing resource that contributes no declarations.
+  All component references still have to resolve. A nonempty redefinition
+  requires its original document. Return `{:error, reason}` to reject resolution
+  even for unused imports and includes. An empty or annotation-only
+  `xs:redefine` can still omit an unavailable document.
+
+  To supply additional namespaces for strict wildcards, pass `:schema_locations`
+  as a list of `{namespace, location}` pairs, using `nil` for no namespace.
+  Each missing namespace is requested as an import relative to the entry URI.
+  This does not replace a loaded namespace or grant permission to reference
+  foreign components without an `xs:import`.
 
   `xs:redefine` can replace named simple types, complex types, model groups
   and attribute groups. A type must derive from its previous definition.
@@ -104,7 +118,13 @@ defmodule Formata.Schema.XMLSchema do
   @doc """
   Compiles an XSD for reuse with `Formata.validate/3`.
 
-  `:resolver` and `:base_uri` control composition as described above.
+  `:resolver`, `:base_uri` and `:schema_locations` control composition as described above.
+
+  `:lexical_mode` defaults to `:standard`. The opt-in `:legacy` mode accepts
+  historical `--MM--` forms of `xs:gMonth`, older pattern syntax such as
+  `{,n}` and literal hyphens between explicit ranges, and uses Unicode 3.2.0
+  general categories in patterns. The option applies only to this schema.
+
   `:max_documents` (64) counts the root and each distinct document and
   effective namespace pair. `:max_components` (100,000) bounds declarations,
   content models, substitution group expansion, identity paths, facets and
@@ -119,7 +139,9 @@ defmodule Formata.Schema.XMLSchema do
              max_derivation_depth: 64,
              max_documents: 64,
              base_uri: nil,
-             resolver: nil
+             resolver: nil,
+             lexical_mode: :standard,
+             schema_locations: []
            }),
          {:ok, root, size} <- read(source, limits, :schema),
          {:ok, compiled} <- Compiler.compile(root, size, limits, &read(&1, &2, :schema)) do
@@ -139,12 +161,23 @@ defmodule Formata.Schema.XMLSchema do
   Validates a single XML instance without inserting defaults or casting values.
 
   `:max_operations` (2,000,000) bounds traversal, content matching and identity checks.
+
+  Set `:allow_xsi_type_root` to `true` to validate an undeclared root with
+  an explicit, resolvable `xsi:type`. Declared roots still use their declarations.
+
+  `:unparsed_entities` is a `MapSet` of names declared as unparsed entities
+  for this instance. It defaults to an empty set.
   """
   @spec validate(Schema.t(), input, keyword) :: :ok | {:error, [Error.t(), ...]}
   def validate(%Schema{kind: :xml_schema, compiled: compiled}, instance, opts \\ []) do
-    with {:ok, limits} <- options(opts, %{max_operations: 2_000_000}),
+    with {:ok, limits} <-
+           options(opts, %{
+             max_operations: 2_000_000,
+             allow_xsi_type_root: false,
+             unparsed_entities: MapSet.new()
+           }),
          {:ok, root, _size} <- read(instance, limits, :validation) do
-      Validator.validate(root, compiled, limits.max_operations)
+      Validator.validate(root, compiled, limits)
     end
   end
 
@@ -154,6 +187,18 @@ defmodule Formata.Schema.XMLSchema do
 
       specs =
         Enum.map(Map.keys(defaults), fn
+          :schema_locations ->
+            {:schema_locations, &valid_locations?/1, "a list of {namespace, location} pairs"}
+
+          :lexical_mode ->
+            {:lexical_mode, &(&1 in [:standard, :legacy]), ":standard or :legacy"}
+
+          :allow_xsi_type_root ->
+            {:allow_xsi_type_root, &is_boolean/1, "a boolean"}
+
+          :unparsed_entities ->
+            {:unparsed_entities, &is_struct(&1, MapSet), "a MapSet of unparsed entity names"}
+
           :resolver ->
             {:resolver, &is_function(&1, 1), "a single-argument resolver"}
 
@@ -176,6 +221,18 @@ defmodule Formata.Schema.XMLSchema do
         @fields
       )
     end
+  end
+
+  defp valid_locations?(locations) do
+    is_list(locations) and
+      Enum.all?(locations, fn
+        {ns, uri} when is_binary(uri) and uri != "" ->
+          (is_nil(ns) or (is_binary(ns) and ns != "" and String.valid?(ns))) and
+            String.valid?(uri)
+
+        _ ->
+          false
+      end)
   end
 
   defp read(input, limits, kind) when is_binary(input) do
