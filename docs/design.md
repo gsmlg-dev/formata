@@ -16,6 +16,7 @@ no processes or global caches.
 | `Formata.XML` / `.Stream` | Native XML tree codec and incremental event parser |
 | `Formata.XML.Query` / `.Mapping` | Expanded-name selectors and explicit JSON-compatible projection |
 | `Formata.XML.XPath` | XPath expression compilation and evaluation on XML trees |
+| `Formata.XML.XSLT` | XSLT stylesheet compilation and transformation into XML |
 | `Formata.XML.C14N` | Canonical UTF-8 serialization of whole documents and selected subtrees |
 | `Formata.Codec.JSON.Stream` | Incremental single-document JSON parser (events) |
 | `Formata.Codec.JSON5` parser (internal `JSON5.Parser`) | JSON5 1.0.0 parser |
@@ -346,6 +347,27 @@ Run `mix test test/formata/xml/xpath_test.exs test/formata/xml/xpath` to
 check both compilation and evaluation. The optional independent comparison
 uses Python with `lxml` installed. Set `FORMATA_XPATH_REFERENCE_PYTHON` to
 that interpreter to include it. The library has no Python runtime dependency.
+
+### XSLT
+
+`Formata.XML.XSLT` compiles each stylesheet into an immutable program.
+XPath expressions use the namespace scope at the instruction that declares
+them. The compiler splits union patterns into branches so each has its own
+priority. For each source document the runtime builds one XPath index and
+evaluates each match pattern once. A table keyed by mode and node occurrence
+selects the winning template. Built-in rules handle unmatched nodes.
+
+Named calls, template applications and iteration carry an explicit dynamic
+context. Global bindings are shared within one transformation. A template
+gets its own parameter and local bindings. Sorting computes all keys with
+the original node positions before updating the iteration context. A
+result tree fragment retains its nodes for copying and its text for XPath.
+
+The result builder accumulates namespace bindings and attributes before
+children. Both the tree and binary entry points check the final document
+with the XML encoder. The runtime shares one operation budget across all
+XPath evaluations and template calls. No stylesheet can enable external
+resolution. See the [XSLT guide](xslt.md) for the supported subset.
 
 ### Canonical XML
 

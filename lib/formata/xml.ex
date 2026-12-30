@@ -17,6 +17,7 @@ defmodule Formata.XML do
   or schema. A binary selector matches only a name without a namespace.
   A tuple `{uri, local}` matches a name in that namespace, regardless of prefix.
   For paths, predicates, and scalar expressions see `Formata.XML.XPath`.
+  For XML transformations using XSLT templates see `Formata.XML.XSLT`.
   For canonical document and subtree output see `Formata.XML.C14N`.
 
   ## Options
@@ -74,6 +75,15 @@ defmodule Formata.XML do
   @spec xpath(Query.source(), binary | Formata.XML.XPath.t(), keyword) ::
           {:ok, Formata.XML.XPath.result()} | {:error, errors}
   defdelegate xpath(source, expression, opts \\ []), to: Formata.XML.XPath, as: :evaluate
+
+  @doc "Transforms XML with a stylesheet or compiled program. See `Formata.XML.XSLT.transform/3`."
+  @spec transform(
+          Formata.XML.XSLT.input(),
+          Formata.XML.XSLT.input() | Formata.XML.XSLT.t(),
+          keyword
+        ) ::
+          {:ok, binary} | {:error, errors}
+  defdelegate transform(source, stylesheet, opts \\ []), to: Formata.XML.XSLT
 
   @doc "Returns direct child elements matching an expanded name."
   @spec children(Query.source(), Query.selector()) :: [Element.t()]

@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-30
+
+### Added
+
+- Native XSLT 1.0 subset with reusable stylesheets, template matching,
+  modes, named calls, variables, parameters, conditions and sorted iteration.
+- XML output via `Formata.XML.transform/3` and validated document trees via
+  `Formata.XML.XSLT.transform_to_document/3`. Both support literal and
+  computed names, attribute templates, copying and namespace handling.
+- Shared resource limits for XPath and template execution. External document
+  loading, imports, includes and extension functions remain disabled.
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

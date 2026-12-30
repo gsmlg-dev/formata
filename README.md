@@ -6,7 +6,8 @@ Formata decodes and encodes **JSON** (with opt-in comments and trailing
 commas, and an incremental parser for streamed output), **JSON5**, **TOML**,
 **YAML**, and **XML**. It validates data against **native schemas**
 (`Formata.NativeSchema`), **JSON Schema** (Draft 7 and Draft 2020-12), and
-**XML Schema** (a subset of XSD 1.0). It also reads image metadata with
+**XML Schema** (a subset of XSD 1.0). Query XML with XPath 1.0 and
+transform it with a subset of XSLT 1.0. Formata also reads image metadata with
 `Formata.ImageInfo`. It keeps every lossy step explicit.
 
 It is a plain functional library: no processes, no global state, no caches.
@@ -16,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.12.0"}
+    {:formata, "~> 0.13.0"}
   ]
 end
 ```
@@ -533,6 +534,34 @@ iex> Formata.XML.xpath(doc, "number(id($key))", variables: %{"key" => "x"})
 
 See `Formata.XML.XPath` for node-set variables, resource limits and the
 DTD-free ID model. Extension functions are unsupported.
+
+### XSLT transformations
+
+`Formata.XML.transform/3` accepts an XML source followed by an XSLT 1.0
+stylesheet. Compile once to reuse a stylesheet with different inputs and
+parameters.
+
+```elixir
+iex> sheet = """
+...> <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+...>   <xsl:output omit-xml-declaration="yes"/>
+...>   <xsl:param name="min" select="0"/>
+...>   <xsl:template match="/">
+...>     <names><xsl:apply-templates select="cart/item[@price &gt;= $min]"/></names>
+...>   </xsl:template>
+...>   <xsl:template match="item"><name><xsl:value-of select="."/></name></xsl:template>
+...> </xsl:stylesheet>
+...> """
+iex> {:ok, program} = Formata.XML.XSLT.compile(sheet)
+iex> source = ~s(<cart><item price="2">Tea</item><item price="5">Coffee</item></cart>)
+iex> Formata.XML.transform(source, program, params: %{"min" => 3})
+{:ok, "<names><name>Coffee</name></names>"}
+```
+
+Use `Formata.XML.XSLT.transform_to_document/3` to query or validate the
+result tree directly. This subset produces XML with a single root element.
+Imports, includes, external documents and extension functions are unsupported.
+See the [XSLT guide](docs/xslt.md) for supported instructions and limits.
 
 ### Canonical XML
 

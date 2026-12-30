@@ -1,0 +1,204 @@
+defmodule Formata.XML.XSLT.Result do
+  @moduledoc false
+  alias Formata.XML.{
+    Attribute,
+    Comment,
+    Declaration,
+    Document,
+    Element,
+    Name,
+    Namespaces,
+    ProcessingInstruction,
+    Syntax
+  }
+
+  alias Formata.XML.XPath.Budget
+  alias Formata.XML.XSLT.Compiler
+  import Formata.XML.XSLT, only: [fail: 2, fail: 3]
+
+  # Hold each element open while its template runs. Attribute and namespace
+  # instructions can be nested in loops or template calls, but must precede
+  # child content. Text is joined once when the frame closes.
+  def root, do: %{name: nil, items: [], scope: Namespaces.initial(), depth: -1, text_bytes: 0}
+
+  def document(state, output) do
+    items = children(state.frame)
+    items = Enum.reject(items, &(is_binary(&1) and Compiler.whitespace?(&1)))
+    {before, rest} = Enum.split_while(items, &misc?/1)
+
+    case rest do
+      [%Element{} = root | tail] ->
+        unless Enum.all?(tail, &misc?/1), do: bad_root()
+        %Document{root: root, prolog: before, epilog: tail, declaration: declaration(output)}
+
+      _ ->
+        bad_root()
+    end
+  end
+
+  defp misc?(node), do: is_struct(node, Comment) or is_struct(node, ProcessingInstruction)
+  defp bad_root, do: fail(:invalid_result, "XSLT result must contain one document element")
+  defp declaration(%{"omit-xml-declaration" => "yes"}), do: nil
+
+  defp declaration(output) do
+    flag =
+      case output["standalone"] do
+        nil -> nil
+        v -> v == "yes"
+      end
+
+    %Declaration{encoding: "UTF-8", standalone: flag}
+  end
+
+  def open(state, name, ns) do
+    parent = state.frame
+    depth = parent.depth + 1
+    limit(state, :max_depth, depth)
+
+    bindings =
+      cond do
+        name.uri != nil -> Map.put(ns, name.prefix, name.uri)
+        parent.scope[nil] != nil -> Map.put(ns, nil, "")
+        true -> Map.delete(ns, nil)
+      end
+
+    local = Map.reject(bindings, fn {p, u} -> parent.scope[p] == u end)
+    scope = Map.merge(parent.scope, local)
+    scope = if scope[nil] == "", do: Map.delete(scope, nil), else: scope
+    limit(state, :max_attributes, map_size(local))
+
+    state =
+      Enum.reduce(local, state, fn {p, u}, state ->
+        bytes(state, byte_size(p || "") + byte_size(u))
+      end)
+
+    frame = %{
+      name: name,
+      ns: local,
+      scope: scope,
+      items: [],
+      attrs: %{},
+      order: [],
+      depth: depth,
+      text_bytes: 0
+    }
+
+    charge(%{state | frame: frame}, size(name))
+  end
+
+  def close(state, parent) do
+    f = state.frame
+    attrs = Enum.reverse(f.order) |> Enum.map(&Map.fetch!(f.attrs, &1))
+    element = %Element{name: f.name, namespaces: f.ns, attributes: attrs, children: children(f)}
+    append(%{state | frame: parent}, element)
+  end
+
+  def attribute(state, %Name{} = name, value) do
+    %{frame: f} = state
+
+    if f.name == nil or f.items != [],
+      do: fail(:late_attribute, "attribute must precede child content in an element")
+
+    if name.prefix == "xmlns" or (is_nil(name.prefix) and name.local == "xmlns"),
+      do: fail(:invalid_name, "cannot construct xmlns attribute")
+
+    Budget.check(state, :max_string_bytes, byte_size(value))
+    prior = map_size(f.ns)
+    {name, f} = binding(name, f)
+    state = if map_size(f.ns) > prior, do: bytes(state, byte_size(name.uri)), else: state
+    key = {name.uri, name.local}
+    order = if is_map_key(f.attrs, key), do: f.order, else: [key | f.order]
+    attrs = Map.put(f.attrs, key, %Attribute{name: name, value: value})
+    limit(state, :max_attributes, map_size(attrs) + map_size(f.ns))
+    bytes(%{state | frame: %{f | attrs: attrs, order: order}}, size(name) + byte_size(value))
+  end
+
+  defp binding(%Name{uri: nil} = name, f), do: {name, f}
+
+  defp binding(%Name{uri: uri, prefix: prefix} = name, f) do
+    prefix =
+      cond do
+        uri == Namespaces.initial()["xml"] -> "xml"
+        prefix && f.scope[prefix] in [nil, uri] -> prefix
+        true -> Enum.find_value(f.scope, fn {p, u} -> if u == uri, do: p end) || fresh(f.scope, 1)
+      end
+
+    f =
+      if f.scope[prefix] == uri,
+        do: f,
+        else: %{f | ns: Map.put(f.ns, prefix, uri), scope: Map.put(f.scope, prefix, uri)}
+
+    {%{name | prefix: prefix}, f}
+  end
+
+  defp fresh(scope, i) do
+    key = "ns" <> Integer.to_string(i)
+    if is_map_key(scope, key), do: fresh(scope, i + 1), else: key
+  end
+
+  def emit(state, ""), do: state
+
+  def emit(state, text) when is_binary(text) do
+    # Consecutive text from different instructions is a single result
+    # node. Check the accumulated size before concatenation.
+    n = byte_size(text)
+    frame = state.frame
+    size = frame.text_bytes + n
+    Budget.check(state, :max_string_bytes, size)
+    state = if frame.text_bytes == 0, do: charge(state, n), else: bytes(state, n)
+    %{state | frame: %{frame | items: [text | frame.items], text_bytes: size}}
+  end
+
+  def emit(state, %Comment{value: value} = node) do
+    Budget.check(state, :max_string_bytes, byte_size(value))
+
+    if String.contains?(value, ["--", "\r"]) or String.ends_with?(value, "-"),
+      do: fail(:invalid_result, "invalid XML comment content")
+
+    append(charge(state, byte_size(value)), node)
+  end
+
+  def emit(state, %ProcessingInstruction{target: t, data: data} = node) do
+    Budget.check(state, :max_string_bytes, byte_size(data))
+
+    unless Syntax.valid_ncname?(t) and String.downcase(t, :ascii) != "xml" and
+             not String.contains?(data, ["?>", "\r"]) and
+             not String.starts_with?(data, [" ", "\t", "\n"]),
+           do: fail(:invalid_result, "invalid XML processing instruction")
+
+    append(charge(state, byte_size(t) + byte_size(data)), node)
+  end
+
+  def children(frame), do: merge(frame.items, [], [])
+  defp merge([text | tail], run, acc) when is_binary(text), do: merge(tail, [text | run], acc)
+  defp merge([item | tail], run, acc), do: merge(tail, [], [item | flush(run, acc)])
+  defp merge([], run, acc), do: flush(run, acc)
+  defp flush([], acc), do: acc
+  defp flush([one], acc), do: [one | acc]
+  defp flush(run, acc), do: [IO.iodata_to_binary(run) | acc]
+
+  defp append(%{frame: f} = state, node),
+    do: %{state | frame: %{f | items: [node | f.items], text_bytes: 0}}
+
+  defp size(%Name{} = n), do: byte_size(n.local) + byte_size(n.prefix || "")
+
+  defp charge(state, n) do
+    count = state.built + 1
+    limit(state, :max_nodes, count)
+    bytes(%{state | built: count}, n)
+  end
+
+  defp bytes(state, n) do
+    key = if state.temporary, do: :temp_bytes, else: :bytes
+    count = Map.fetch!(state, key) + n
+    limit(state, :max_output_bytes, count)
+    Budget.charge(Map.put(state, key, count), 1 + div(n, 256))
+  end
+
+  def limit(state, key, n) do
+    max = Map.fetch!(state.limits, key)
+
+    if n > max,
+      do: fail(:limit_exceeded, "XSLT #{key} exceeded", %{limit: key, max: max, actual: n})
+  end
+end

@@ -66,11 +66,23 @@ defmodule Formata.XML.XPath.Evaluator do
   def eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))
 
   defp run({:var, key}, context, budget) do
-    case Map.fetch(context.variables, key) do
-      {:ok, value} when is_binary(value) -> {value, Budget.string(budget, value)}
-      {:ok, value} when is_list(value) -> {value, Budget.charge(budget, length(value))}
-      {:ok, value} -> {value, budget}
-      :error -> throw({:xpath_error, :unbound_variable, "unbound XPath variable", %{name: key}})
+    {value, budget} =
+      case Map.fetch(context.variables, key) do
+        {:ok, value} ->
+          {value, budget}
+
+        :error when is_map_key(context, :resolve_variable) ->
+          context.resolve_variable.(key, context, budget)
+
+        :error ->
+          throw({:xpath_error, :unbound_variable, "unbound XPath variable", %{name: key}})
+      end
+
+    case value do
+      {:fragment, text, _} -> {value, Budget.string(budget, text)}
+      text when is_binary(text) -> {text, Budget.string(budget, text)}
+      ids when is_list(ids) -> {ids, Budget.charge(budget, length(ids))}
+      _ -> {value, budget}
     end
   end
 
@@ -193,8 +205,8 @@ defmodule Formata.XML.XPath.Evaluator do
   # comparisons are existential, including !=. Avoid forming a product of
   # two node-sets by reducing equality to membership and order to extrema.
   defp compare(op, a, b, _, budget) when is_boolean(a) or is_boolean(b) do
-    x = if is_list(a), do: boolean(a), else: a
-    y = if is_list(b), do: boolean(b), else: b
+    x = if is_list(a) or match?({:fragment, _, _}, a), do: boolean(a), else: a
+    y = if is_list(b) or match?({:fragment, _, _}, b), do: boolean(b), else: b
     {Values.compare(op, x, y), budget}
   end
 

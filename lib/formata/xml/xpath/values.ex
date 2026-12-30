@@ -3,7 +3,9 @@ defmodule Formata.XML.XPath.Values do
 
   alias Formata.XML.XPath.Numbers
 
-  @type scalar :: boolean | binary | Numbers.t()
+  # XSLT 1.0 §11.1. A result tree fragment behaves like a single root node
+  # when converted, even if its string-value is empty. It cannot be navigated.
+  @type scalar :: boolean | binary | Numbers.t() | {:fragment, binary, list}
 
   @spec arity(binary) :: Range.t() | :unknown
   def arity(name) when name in ~w(last position true false), do: 0..0
@@ -20,6 +22,7 @@ defmodule Formata.XML.XPath.Values do
   def arity(_), do: :unknown
 
   @spec number(scalar) :: Numbers.t()
+  def number({:fragment, text, _}), do: Numbers.parse(text)
   def number(true), do: 1.0
   def number(false), do: 0.0
   def number(input) when is_binary(input), do: Numbers.parse(input)
@@ -27,12 +30,14 @@ defmodule Formata.XML.XPath.Values do
   def number(n), do: n
 
   @spec string(scalar) :: binary
+  def string({:fragment, text, _}), do: text
   def string(input) when is_binary(input), do: input
   def string(true), do: "true"
   def string(false), do: "false"
   def string(n), do: Numbers.string(n)
 
   @spec boolean(scalar) :: boolean
+  def boolean({:fragment, _, _}), do: true
   def boolean(x), do: x != 0 and x not in [false, :nan, ""]
 
   defdelegate arithmetic(operator, x, y), to: Numbers
@@ -46,6 +51,8 @@ defmodule Formata.XML.XPath.Values do
   def compare("=", x, y) when is_boolean(x) or is_boolean(y),
     do: boolean(x) == boolean(y)
 
+  def compare("=", {:fragment, text, _}, y), do: compare("=", text, y)
+  def compare("=", x, {:fragment, text, _}), do: compare("=", x, text)
   def compare("=", x, y) when is_binary(x) and is_binary(y), do: x == y
   def compare(op, x, y), do: numeric_compare(op, number(x), number(y))
 
