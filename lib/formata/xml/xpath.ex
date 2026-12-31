@@ -52,10 +52,12 @@ defmodule Formata.XML.XPath do
       iex> XML.xpath(doc, "id($key)/text()", variables: %{"key" => "a"})
       {:ok, ["one"]}
 
-  `id()` recognizes `xml:id`. Formata does not read DTDs or infer ID types
-  from attribute spelling. Pass `id_attributes: ["id", {"urn:app", "key"}]`
-  for additional ID attributes. Invalid identifiers are ignored. For
-  duplicate values the first element in document order wins.
+  `id()` recognizes `xml:id` and attributes declared as `ID` in a document
+  decoded with `dtd: :internal`. DTD declarations match the original prefix
+  and local name of both the element and the attribute. A detached element
+  has no document type. Pass `id_attributes: ["id", {"urn:app", "key"}]` for
+  additional ID attributes by expanded name. Invalid identifiers are ignored.
+  For duplicate values the first element in document order wins.
 
   ## Options
 

@@ -35,8 +35,11 @@ defmodule XPathConformance do
     outcomes =
       for {"result/XPath/" <> name, dump} <- Enum.sort(catalog),
           String.starts_with?(name, ["expr/", "tests/"]) do
-        {source, opts} = source(name, catalog)
-        {:ok, ctx} = XPath.prepare(source, opts)
+        contexts =
+          for {source, opts} <- sources(name, catalog) do
+            {:ok, prepared} = XPath.prepare(source, opts)
+            {source, opts, prepared}
+          end
 
         expressions =
           Map.fetch!(catalog, "test/XPath/" <> name)
@@ -50,8 +53,15 @@ defmodule XPathConformance do
         for {expr, block} <- Enum.zip(expressions, blocks) do
           [^expr, expected] = String.split(block, "\n", parts: 2)
           expected = String.trim_trailing(expected, "\n")
-          result = XML.xpath(source, expr, opts)
-          ^result = XML.xpath(ctx, expr)
+
+          results =
+            for {source, opts, prepared} <- contexts do
+              result = XML.xpath(source, expr, opts)
+              ^result = XML.xpath(prepared, expr)
+              result
+            end
+
+          [result] = Enum.uniq(results)
           check(expr, expected, result)
         end
       end
@@ -63,27 +73,26 @@ defmodule XPathConformance do
       do: raise("XPath conformance results changed")
   end
 
-  defp source("expr/" <> _, _) do
+  defp sources("expr/" <> _, _) do
     {:ok, doc} = XML.decode("<r/>")
-    {doc.root, []}
+    [{doc.root, []}]
   end
 
-  defp source("tests/" <> name, catalog) do
+  defp sources("tests/" <> name, catalog) do
     [{id, xml}] =
       for {"test/XPath/docs/" <> id, xml} <- catalog, String.starts_with?(name, id), do: {id, xml}
 
-    # The vid fixture declares id via an internal DTD. Supply the type
-    # explicitly, without enabling DTD processing in Formata.
-    {xml, opts} =
-      if id == "vid" do
-        [_, body] = String.split(xml, "]>", parts: 2)
-        {body, [id_attributes: ["id"]]}
-      else
-        {xml, []}
-      end
-
-    {:ok, doc} = XML.decode(xml)
-    {doc.root, opts}
+    if id == "vid" do
+      # Run the same ID cases with the original document and its internal
+      # DTD, then with the previous explicit typing on a detached root.
+      {:ok, doc} = XML.decode(xml, dtd: :internal)
+      [_, body] = String.split(xml, "]>", parts: 2)
+      {:ok, detached} = XML.decode(body)
+      [{doc, []}, {detached.root, [id_attributes: ["id"]]}]
+    else
+      {:ok, doc} = XML.decode(xml)
+      [{doc.root, []}]
+    end
   end
 
   # libxml2 accepts exponent literals as an extension. It prints two

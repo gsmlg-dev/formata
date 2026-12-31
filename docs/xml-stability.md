@@ -58,6 +58,14 @@ UTF-8 bytes before line-end normalization and reference expansion, excluding
 the BOM. A Latin-1 token can double in size when decoded. Set both limits
 when bounding the input and the largest unfinished token.
 
+## Internal DTDs
+
+As of 0.25.0, `dtd: :internal` enables DOCTYPE parsing, entity expansion,
+attribute defaults and ID typing. The default is `dtd: :forbid`. Use the
+[DTD guide](xml-dtd.md) to choose limits for declarations, nesting,
+expansion count and bytes. The extra `doctype` field on XML documents
+defaults to `nil`. The stream emits a new event only for a parsed DOCTYPE.
+
 ## Limits and migration from 0.18
 
 Use unique keyword options. Duplicate XML and token limits now produce

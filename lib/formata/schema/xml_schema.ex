@@ -39,7 +39,8 @@ defmodule Formata.Schema.XMLSchema do
   * Document-wide `xs:ID`, `xs:IDREF` and `xs:IDREFS` checks. Defaulted
     attributes participate in comparisons without changing the input.
   * `xs:ENTITY` and `xs:ENTITIES` against a caller-supplied set of unparsed
-    entity names. The validator does not load DTDs or expand entities.
+    entity names. Internal DTD processing is opt-in at XML parse time for
+    each compile or validation call. It never supplies unparsed entities.
 
   XSD 1.1 assertions remain unsupported. Particle
   restriction checks are conservative and can reject equivalent models

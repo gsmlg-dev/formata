@@ -10,6 +10,13 @@ Feed original bytes in any [supported encoding](xml-stability.md#xml-input-encod
 A chunk boundary may split the BOM, declaration or surrogate pair. The
 parser transcodes incrementally and emits UTF-8 strings.
 
+To enable an [internal DTD](xml-dtd.md), pass `dtd: :internal` when starting
+the XML stream or calling streaming XPath. The DOCTYPE is one token and
+counts toward both `:max_dtd_bytes` and `:max_token_bytes`. Event consumers
+receive `{:doctype, ast}` in the prolog. Streaming XPath sees the expanded
+elements, attributes and text. The parser retains declaration tables
+until the document ends. Entity budgets span all feeds.
+
 ```elixir
 alias Formata.XML.Stream, as: XMLStream
 

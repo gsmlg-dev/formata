@@ -4,6 +4,8 @@ defmodule Formata.XML.Stream do
   namespace resolution and limits as `Formata.XML.decode/2`. Each feed
   produces complete events in document order. The parser retains open names,
   namespace scopes and one unfinished token, never a tree of completed nodes.
+  With `dtd: :internal` it also retains the declaration tables and emits one
+  `{:doctype, ast}` event. Entity references produce ordinary content events.
   A text event can span chunks and is emitted when the next markup begins.
 
       iex> {:ok, parser} = Formata.XML.Stream.new()
@@ -45,6 +47,7 @@ defmodule Formata.XML.Stream do
   @opaque t :: %Parser{}
   @type event ::
           {:declaration, Declaration.t()}
+          | {:doctype, Formata.XML.DTD.AST.t()}
           | {:start_element, Element.t()}
           | {:end_element, Name.t()}
           | {:text, String.t()}

@@ -158,7 +158,10 @@ The location excludes the fragment, and the URI is the resolved catalog key.
 Return `{:ok, input}` with XML bytes, a document or a standalone element.
 Return `{:error, reason}` for an unavailable entry. A missing resolver or
 lookup failure produces `:resolution_failed`. An invalid reply produces
-`:invalid_resolver`. The XML parser rejects DTDs in every input.
+`:invalid_resolver`. DOCTYPE is disabled by default. Pass `dtd: :internal`
+to opt into [internal DTDs](xml-dtd.md) for XML bytes on that call,
+including inputs returned by resolvers. A compiled stylesheet does not
+enable DTDs on later transformations.
 
 Keep runtime lookup permissions separate from the compile-time module
 catalog. Treat dynamic URIs as untrusted data and match the resolved URI
@@ -203,8 +206,9 @@ and the operation and key budgets.
 `system-property()` reports the XSLT version, vendor and vendor URL.
 `function-available()` and `element-available()` test the implemented
 library. Use a guard before calling a prefixed extension function.
-Evaluating an extension call returns `:unsupported_function`. Since DTDs
-are disabled, `unparsed-entity-uri()` always returns the empty string.
+Evaluating an extension call returns `:unsupported_function`. The internal
+subset excludes unparsed entities, so `unparsed-entity-uri()` always
+returns the empty string.
 
 Use `extension-element-prefixes` to mark extension instructions. If reached,
 an unavailable instruction executes its direct `xsl:fallback` children in
@@ -309,8 +313,8 @@ existing stylesheets and output comparisons.
 ## Scope and limits
 
 Unsupported features include extension execution and general XPointer
-fragments. There is no implicit file access, network resolution, DTD
-processing or dynamic code execution.
+fragments. There is no implicit file access, network resolution, external
+DTD processing or dynamic code execution.
 
 Direct references determine global evaluation order. Templates called while
 evaluating a global binding can request another global on demand. Each
@@ -368,15 +372,18 @@ namespace declarations and CDATA boundaries. Each run verifies both
 profiles against separate lists of case names and outcomes in
 `scripts/fixtures/`.
 
-| 0.24.0 profile | Matched | Gaps | Baseline |
+| 0.25.0 profile | Matched | Gaps | Baseline |
 | --- | ---: | ---: | --- |
 | Default options | 1,568 | 122 | `xslt-default-gaps.txt` |
 | `compatibility: :xalan` and explicit permission for raw output | 1,643 | 47 | `xslt-gaps.txt` |
+| Default with `dtd: :internal` | 1,589 | 101 | Default plus `xslt-internal-dtd.txt` |
+| Xalan with raw output and `dtd: :internal` | 1,664 | 26 | Xalan plus `xslt-internal-dtd.txt` |
 
-Both profiles retain every match from 0.23.0 and now match the UTF-16
-case `output80`. Four more default results now compare equal as parsed
-single-byte XML despite serialization differences. Of the 47 compatibility
-gaps, 29 involve disabled DTDs. Other differences include legacy encodings,
+Use `--internal-dtd` for the last two profiles. The ordinary runs retain
+the 0.24.0 results. With internal DTDs enabled, both profiles match 20
+additional ID cases and one entity case. Seven external declarations
+and one notation still fail. The runner checks each of the 29 DTD cases
+against its reviewed outcome. Other differences include legacy encodings,
 serialization details, stylesheet diagnostics and vendor information.
 
 Any change fails the check. Use `--list` to inspect compatibility gaps,

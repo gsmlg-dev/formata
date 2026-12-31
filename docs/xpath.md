@@ -65,6 +65,22 @@ Comparisons between two node-sets are existential. Both `A = B` and
 `A != B` can hold when different pairs supply the matching and differing
 values. For a boolean operand, the node-set converts to its existence value.
 
+### Document IDs
+
+`id()` recognizes `xml:id` on every tree. To use DTD types, pass
+`dtd: :internal` when decoding XML and keep the complete document.
+Both direct evaluation and `XPath.prepare/2` read the document's internal
+`ATTLIST` declarations. The first declaration for a given element and
+attribute pair determines whether that attribute is an ID. Both names
+match by prefix and local name as written in the XML, even when another
+prefix has the same namespace URI.
+
+A detached element has no DTD. Use `:id_attributes` to register additional
+ID attributes by expanded name, either during preparation or for a direct
+query. Within one document the first element with a given ID wins. Each
+document loaded by XSLT has its own ID table. The index ignores invalid
+identifiers and leaves DTD validity checks to the application.
+
 ### Numbers and limits
 
 Numbers use binary64 with `:nan`, `:infinity` and `:negative_infinity` for
@@ -75,7 +91,8 @@ string conversion produces plain decimal digits.
 
 Preparation accepts `:id_attributes`, `:namespace_nodes` and the runtime
 limits below. Only preparation sets the ID attribute names for a context.
-`xml:id` is always recognized. Formata does not load a DTD.
+Indexing an internal subset consumes the current operation budget for each
+declaration. Prepared evaluations reuse that index.
 
 | Limit | Default | Prepared behavior |
 | --- | ---: | --- |
@@ -95,7 +112,7 @@ selector using the namespace axis then returns `:namespace_axis_unavailable`.
 
 ## Reproducing the checks
 
-Run `mix test test/formata/xml/xpath_test.exs test/formata/xml/xpath`.
+Run `mix test test/formata/xml/xpath_test.exs test/formata/xml/xpath test/formata/xml/dtd_id_test.exs`.
 Set `FORMATA_XPATH_REFERENCE_PYTHON` to a Python interpreter with lxml
 installed to include the independent differential tests.
 
@@ -115,9 +132,10 @@ The runner compares the node descriptions recorded by libxml2, which
 include node kinds, names, text and selected element attributes. It maps
 CDATA to XPath text, follows the dump's whitespace and UTF-8 display
 conventions, and normalizes the order of namespace-only results. For
-the five ID cases, the runner removes the pinned fixture's internal DTD and
-declares the ID attribute explicitly. These checks exercise a regression
-catalog and do not certify complete standards conformance.
+the five ID cases, the runner also compares the unmodified XML document
+decoded with `dtd: :internal` against a detached root with an explicit
+`:id_attributes` option. Both direct and prepared evaluations must agree.
+Each case counts once. This regression catalog covers a subset of XPath 1.0.
 
 Run `MIX_ENV=test mix run --no-start bench/xpath.exs` to compare repeated
 queries on 1,000 records. The benchmark reports the median wall time and

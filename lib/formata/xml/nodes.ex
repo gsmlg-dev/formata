@@ -73,14 +73,17 @@ defmodule Formata.XML.Document do
   @moduledoc """
   A single XML document. Prolog and epilog preserve comments and processing
   instructions outside the root, excluding interstitial whitespace.
+  With `dtd: :internal`, `doctype` holds the parsed declaration if present.
+  Serialization writes the expanded tree and omits the declaration.
   """
   alias Formata.XML.{Comment, Declaration, Element, ProcessingInstruction}
   @enforce_keys [:root]
-  defstruct [:root, :declaration, prolog: [], epilog: []]
+  defstruct [:root, :declaration, :doctype, prolog: [], epilog: []]
   @type misc :: Comment.t() | ProcessingInstruction.t()
   @type t :: %__MODULE__{
           root: Element.t(),
           declaration: Declaration.t() | nil,
+          doctype: Formata.XML.DTD.AST.t() | nil,
           prolog: [misc()],
           epilog: [misc()]
         }

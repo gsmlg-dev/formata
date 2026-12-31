@@ -2,7 +2,7 @@ defmodule Formata.XML do
   @moduledoc """
   Native XML 1.0 documents and ordered mixed content, with UTF-8 binary names.
   The same parser drives `decode/2` and `Formata.XML.Stream`. No external
-  resources are loaded. DTDs and user-defined entities are unsupported.
+  resources are loaded. DOCTYPE is disabled by default.
 
       iex> {:ok, doc} = Formata.XML.decode(~s(<p id="7">Hello <b>world</b>!</p>))
       iex> Formata.XML.attribute(doc, "id")
@@ -43,6 +43,8 @@ defmodule Formata.XML do
 
   ## Options
 
+    * `:dtd` — `:forbid` (default) or `:internal` when parsing. See
+      `Formata.XML.DTD` for the supported declarations and expansion limits.
     * `:max_bytes` — input or serialized output bytes (default 16 MiB).
     * `:max_depth` — maximum element depth (root 0, default 128).
     * `:max_nodes` — total elements, text, comments, processing instructions
@@ -64,7 +66,7 @@ defmodule Formata.XML do
     with {:ok, limits} <- Limits.parse(opts), do: Parser.decode(input, limits)
   end
 
-  @doc "Serializes a document or standalone root element to UTF-8."
+  @doc "Serializes expanded XML to UTF-8, omitting the document type declaration."
   @spec encode(term, keyword) :: {:ok, binary} | {:error, errors}
   def encode(value, opts \\ []) do
     with {:ok, iodata} <- encode_to_iodata(value, opts), do: {:ok, IO.iodata_to_binary(iodata)}

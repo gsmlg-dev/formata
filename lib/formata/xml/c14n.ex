@@ -33,8 +33,10 @@ defmodule Formata.XML.C14N do
 
   A bare element is a standalone root and must supply its own declarations.
   Pass the original document with `:select` to preserve ancestor context.
-  Arbitrary XPath node-sets, DTD processing and Canonical XML 1.1 are outside
-  this API. Relative namespace URIs are rejected.
+  For binary input, `dtd: :internal` enables internal entity expansion and
+  attribute defaults before selection. Canonical bytes omit the DOCTYPE.
+  Arbitrary XPath node-sets and Canonical XML 1.1 are outside this API.
+  Relative namespace URIs are rejected.
 
   The limits of `Formata.XML` apply to canonical output, counting the
   selected element at depth zero. Omitted comments still count as nodes.

@@ -35,6 +35,7 @@ defmodule Formata.XML.Stream.Matcher do
   end
 
   def event({:declaration, _}, state), do: {[], state}
+  def event({:doctype, _}, state), do: {[], state}
   def event({:text, value}, state), do: characters(state, value, value)
   def event({:cdata, %CDATA{value: value} = node}, state), do: characters(state, node, value)
 

@@ -13,8 +13,12 @@ defmodule Formata.XML.Markup do
   # The lexer has framed one markup token and checked its XML characters.
   # Retain suffixes of the original token to report pre-normalization offsets.
   @spec parse(binary, non_neg_integer) :: token
-  def parse(token, max_attributes) do
-    markup(token, max_attributes)
+  def parse(token, max_attributes), do: parse(token, max_attributes, :decode)
+
+  # DTD processing needs the lexical values, positions and the element name
+  # together before it can resolve defaults, entities and namespace bindings.
+  def parse(token, max_attributes, mode) do
+    markup(token, {max_attributes, if(mode == :raw, do: byte_size(token))})
   catch
     {__MODULE__, code, message, left} ->
       {:error, code, message, byte_size(token) - left}
@@ -70,14 +74,14 @@ defmodule Formata.XML.Markup do
     end
   end
 
-  defp markup("<" <> input, max) do
+  defp markup("<" <> input, {max, size}) do
     {name, rest} = name(input)
-    attributes(rest, name, [], max)
+    attributes(rest, name, [], max, size)
   end
 
   defp markup(input, _), do: syntax(input, "expected XML markup")
 
-  defp attributes(rest, tag, attrs, remaining) do
+  defp attributes(rest, tag, attrs, remaining, size) do
     case skip_space(rest) do
       ">" ->
         {:start, tag, Enum.reverse(attrs), false}
@@ -93,13 +97,20 @@ defmodule Formata.XML.Markup do
         if remaining == 0, do: fail(next, :limit_exceeded, "XML max_attributes exceeded")
         {raw, pos, tail} = quoted_value(tail)
 
-        case References.decode(raw, :attribute) do
-          {:ok, value} ->
-            attributes(tail, tag, [{key, value} | attrs], remaining - 1)
+        pair =
+          if size do
+            {key, raw, size - byte_size(pos)}
+          else
+            case References.decode(raw, :attribute) do
+              {:ok, value} ->
+                {key, value}
 
-          {:error, code, message, offset} ->
-            throw({__MODULE__, code, message, byte_size(pos) - offset})
-        end
+              {:error, code, message, offset} ->
+                throw({__MODULE__, code, message, byte_size(pos) - offset})
+            end
+          end
+
+        attributes(tail, tag, [pair | attrs], remaining - 1, size)
     end
   end
 

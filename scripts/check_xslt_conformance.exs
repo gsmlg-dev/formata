@@ -8,11 +8,14 @@ defmodule XSLTConformance do
   @digest "698476b3c9ef8f15b75924a9e43126d8ae9841d23cf0af904eeeb79d62d348dc"
   @baseline Path.join(__DIR__, "fixtures/xslt-gaps.txt")
   @defaults Path.join(__DIR__, "fixtures/xslt-default-gaps.txt")
+  @internal Path.join(__DIR__, "fixtures/xslt-internal-dtd.txt")
   @xalan [compatibility: :xalan, allow_disable_output_escaping: true]
 
   def run(argv) do
     {opts, [path]} =
-      OptionParser.parse!(argv, strict: [list: :boolean, strict: :boolean, defaults: :boolean])
+      OptionParser.parse!(argv,
+        strict: [list: :boolean, strict: :boolean, defaults: :boolean, internal_dtd: :boolean]
+      )
 
     unless Code.ensure_loaded?(:crypto), do: Mix.ensure_application!(:crypto)
     bytes = File.read!(path)
@@ -45,14 +48,16 @@ defmodule XSLTConformance do
     unless length(tests) == 1690, do: raise("unexpected catalog")
 
     tests = Enum.sort(tests)
-    defaults = compare(tests, catalog, [], "Default")
-    gaps = compare(tests, catalog, @xalan, "Xalan compatibility")
-    check_decimal_errors(catalog)
-    check_document_errors(catalog)
+    xml = if opts[:internal_dtd], do: [dtd: :internal], else: []
+    suffix = if opts[:internal_dtd], do: " + internal DTD", else: ""
+    defaults = compare(tests, catalog, xml, "Default" <> suffix)
+    gaps = compare(tests, catalog, @xalan ++ xml, "Xalan compatibility" <> suffix)
+    check_decimal_errors(catalog, xml)
+    check_document_errors(catalog, xml)
     selected = if opts[:defaults], do: defaults, else: gaps
     if opts[:list], do: Enum.each(selected, &IO.puts/1)
-    verify(gaps, @baseline)
-    verify(defaults, @defaults)
+    verify(gaps, @baseline, xml)
+    verify(defaults, @defaults, xml)
     if opts[:strict] && selected != [], do: System.halt(1)
   end
 
@@ -71,8 +76,34 @@ defmodule XSLTConformance do
     gaps
   end
 
-  defp verify(gaps, path) do
-    baseline = File.read!(path) |> String.split("\n", trim: true)
+  # Opt-in results replace only cases blocked by DOCTYPE. Require an explicit
+  # outcome for each such case, even if the new outcome is a pass.
+  defp baseline(path, []), do: File.read!(path) |> String.split("\n", trim: true)
+
+  defp baseline(path, dtd: :internal) do
+    original = baseline(path, [])
+
+    updates =
+      for line <- baseline(@internal, []) do
+        [name, result] = String.split(line, " ")
+        {name, result}
+      end
+
+    unless Enum.map(updates, fn {name, _} -> name <> " unsupported:doctype" end) ==
+             Enum.filter(original, &String.ends_with?(&1, " unsupported:doctype")),
+           do: raise("expected a reviewed internal DTD result for each blocked case")
+
+    outcomes = Map.new(updates)
+
+    for line <- original,
+        [name, result] = String.split(line, " "),
+        expected = Map.get(outcomes, name, result),
+        expected != "pass",
+        do: "#{name} #{expected}"
+  end
+
+  defp verify(gaps, path, xml) do
+    baseline = baseline(path, xml)
 
     if gaps != baseline do
       Enum.each(gaps -- baseline, &IO.puts(:stderr, "+ " <> &1))
@@ -83,7 +114,7 @@ defmodule XSLTConformance do
 
   # Check the expected diagnostic, so an unrelated parser failure or
   # missing input cannot accidentally count as a rejected pattern.
-  defp check_decimal_errors(catalog) do
+  defp check_decimal_errors(catalog, xml) do
     for number <- 1..30 do
       suffix = String.pad_leading(Integer.to_string(number), 2, "0")
       base = "conferr/numberformaterr/numberformaterr" <> suffix
@@ -99,7 +130,7 @@ defmodule XSLTConformance do
           true -> :invalid_decimal_format
         end
 
-      case XSLT.transform(input, sheet) do
+      case XSLT.transform(input, sheet, xml) do
         {:error, [%{code: ^code}]} -> :ok
         other -> raise "#{base}: expected #{code}, got #{inspect(other, limit: 5)}"
       end
@@ -108,7 +139,7 @@ defmodule XSLTConformance do
     IO.puts(:stderr, "30/30 decimal-format error cases rejected as expected")
   end
 
-  defp check_document_errors(catalog) do
+  defp check_document_errors(catalog, xml) do
     cases = [
       {"mdocserr/mdocserr01", :resolution_failed},
       {"mdocserr/mdocserr02", :invalid_arity},
@@ -118,7 +149,7 @@ defmodule XSLTConformance do
     ]
 
     for {name, code} <- cases do
-      case transform(catalog, "conferr/", name, []) do
+      case transform(catalog, "conferr/", name, xml) do
         {:error, [%{code: ^code}]} -> :ok
         other -> raise "#{name}: expected #{code}, got #{inspect(other, limit: 5)}"
       end
@@ -147,12 +178,16 @@ defmodule XSLTConformance do
              [resolver: resolver, base_uri: sheet] ++ options
            ),
          {:ok, result} <-
-           XSLT.transform(Map.fetch!(catalog, source), p,
-             params: params(Map.get(catalog, base <> ".param", "")),
-             source_uri: source,
-             document_resolver: resolver,
-             max_external_documents: 16,
-             max_external_bytes: 1_048_576
+           XSLT.transform(
+             Map.fetch!(catalog, source),
+             p,
+             [
+               params: params(Map.get(catalog, base <> ".param", "")),
+               source_uri: source,
+               document_resolver: resolver,
+               max_external_documents: 16,
+               max_external_bytes: 1_048_576
+             ] ++ Keyword.take(options, [:dtd])
            ) do
       {:ok, result, p.program.output["method"]}
     end

@@ -5,9 +5,10 @@ defmodule Formata.XML.Builder do
 
   # Open elements accumulate children in reverse. The streaming parser can
   # send the same events straight to callers without ever building this tree.
-  defstruct [:declaration, :root, stack: [], prolog: [], epilog: []]
+  defstruct [:declaration, :doctype, :root, stack: [], prolog: [], epilog: []]
 
   def push(state, {:declaration, declaration}), do: %{state | declaration: declaration}
+  def push(state, {:doctype, ast}), do: %{state | doctype: ast}
   def push(state, {:start_element, element}), do: %{state | stack: [element | state.stack]}
 
   def push(%{stack: [node | parents]} = state, {:end_element, _}) do
@@ -33,6 +34,7 @@ defmodule Formata.XML.Builder do
     %Document{
       root: state.root,
       declaration: state.declaration,
+      doctype: state.doctype,
       prolog: Enum.reverse(state.prolog),
       epilog: Enum.reverse(state.epilog)
     }

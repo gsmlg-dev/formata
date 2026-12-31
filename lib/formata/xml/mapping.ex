@@ -1,6 +1,8 @@
 defmodule Formata.XML.Mapping do
   @moduledoc """
-  An explicit, reversible projection of an XML document into JSON values.
+  A reversible projection of expanded XML content into JSON values.
+  Like XML serialization, this omits the optional DTD metadata. Decoding
+  the projection returns a document with `doctype: nil`.
 
   The four document keys are `declaration`, `prolog`, `root`, and `epilog`.
   A declaration is null or an object with `version`, `encoding`, and

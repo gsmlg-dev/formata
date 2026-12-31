@@ -32,7 +32,9 @@ defmodule Formata.XML.XSLT do
   for the entry stylesheet. `:max_documents` defaults to 64, counting
   repeated references. Stylesheets share one `:max_bytes` limit. Compile-time
   options are invalid when transforming with a compiled stylesheet.
-  DTDs and extension execution remain disabled.
+  Internal DTD processing is opt-in for each call via `dtd: :internal`.
+  See `Formata.XML.DTD` for limits. External entities and extension
+  execution remain disabled.
 
   The compile-time option `compatibility: :xalan` selects Xalan-style HTML
   serialization, limited language-aware collation and recovery of certain

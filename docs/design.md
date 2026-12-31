@@ -290,8 +290,7 @@ bytes. The parser measures the original width of validated token prefixes
 for byte offsets without storing a per-character index.
 
 One lexer recognizes token boundaries across arbitrary chunks, including
-splits in UTF-8 characters,
-quoted attributes, and multi-byte delimiters. A single parser checks document
+splits in UTF-8 characters, quoted attributes and multi-byte delimiters. A single parser checks document
 order, name bindings, references, and budgets. The document builder folds
 events into ordered children. The streaming API returns events directly and
 can stop its producer on errors or early termination.
@@ -299,16 +298,24 @@ can stop its producer on errors or early termination.
 Namespaces are resolved once the entire start tag is available. Local
 declarations are stored separately from ordinary attributes, and the parent
 scope is restored after each close. The encoder repeats name resolution to
-catch hand-built trees whose bindings would change on serialization. Inputs
-cannot define entities or trigger external resource lookup. Names remain
+catch hand-built trees whose bindings would change on serialization. External
+resource lookup is disabled. Names remain
 binaries. Errors use zero-based original byte offsets and one-based lines and
 Unicode code point columns. CRLF counts as one line break.
 
 The tree is the XML data model. [XML Schema](#xml-schema) validation operates
 directly on that tree. Explicit projections maintain child order even with
 repeated names, text, CDATA, and comments. Business schemas operate on fields
-chosen by the caller. The codec excludes DTDs and does not preserve the
-lexical spelling of the original byte stream.
+chosen by the caller. The codec does not preserve the lexical spelling of
+the original byte stream.
+
+The [internal DTD profile](xml-dtd.md) is disabled by default. The lexer
+frames the whole DOCTYPE with separate states for literals, comments and
+processing instructions. The grammar builds an ordered declaration AST.
+Immutable tables hold effective definitions and expansion counters.
+Entity markup reuses the XML lexer, parser and namespace stack. Each
+replacement has its own element-depth boundary. Default attributes are
+resolved in declaration order and supplied before namespace expansion.
 
 #### Reproducing the XML checks
 
@@ -371,7 +378,8 @@ a distinct occurrence for every in-scope binding. Direct queries omit these
 entries when the namespace axis is unused. Prepared contexts include them
 by default. Pass `namespace_nodes: false` to omit them and reject queries
 that need this axis. The `id()` lookup uses `xml:id`
-plus caller-declared ID attribute names. The parser never loads a DTD.
+plus caller-declared ID attribute names and the complete document's
+internal ID declarations when present.
 Variable references are resolved by expanded name. A compiled query used
 as a binding shares the index and operation budget with the main expression.
 Raw lists of nodes are ambiguous for repeated identical siblings, so callers
@@ -442,7 +450,7 @@ resolution code. See the [XSLT guide](xslt.md) for the supported subset.
 `Formata.XML.C14N` supports the full document and single-element subtree
 cases of [Canonical XML 1.0](https://www.w3.org/TR/2001/REC-xml-c14n-20010315/)
 and [Exclusive XML Canonicalization 1.0](https://www.w3.org/TR/xml-exc-c14n/),
-within Formata's DTD-free XML profile. It does not implement arbitrary
+on the expanded XML tree. It does not implement arbitrary
 node-set transforms, Canonical XML 1.1, or XML signatures.
 
 The normal and canonical writers share structural validation, namespace

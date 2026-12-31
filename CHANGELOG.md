@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-31
+
+### Internal XML document types
+
+- Add opt-in `dtd: :internal` for XML parsing. The default remains `:forbid`. External subsets, external entities and parameter entities stay disabled.
+- Parse a standalone DOCTYPE with `Formata.XML.DTD.parse/2`, inspect `Document.doctype` or consume a `{:doctype, ast}` stream event. Preserve element content models, attribute definitions and general entity declarations.
+- Expand balanced internal content, normalize tokenized attributes and apply defaults before namespace resolution. Bound DTD size, declaration count, model nesting, entity depth, expansion count and replacement bytes.
+- Use declared ID types for XPath and XSLT `id()`. Normal XML serialization, canonicalization and data mapping omit DOCTYPE and retain expanded content. DTD validity checks are outside this release.
+- Match 1,156 of 1,157 scoped W3C cases. One XML 1.7 declaration remains unsupported. With internal DTDs enabled, the default and Xalan compatibility profiles each gain 21 matches, reaching 1,589 and 1,664 of 1,690 respectively.
+
 ## [0.24.0] - 2026-12-31
 
 ### XML input encodings

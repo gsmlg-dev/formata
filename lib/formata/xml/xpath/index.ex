@@ -13,6 +13,7 @@ defmodule Formata.XML.XPath.Index do
     Syntax
   }
 
+  alias Formata.XML.DTD.AST
   alias Formata.XML.XPath.{Budget, Namespace}
 
   # One entry per occurrence, numbered in document order. When requested,
@@ -58,7 +59,8 @@ defmodule Formata.XML.XPath.Index do
   def build(_, _), do: invalid()
 
   defp build_document(
-         %Document{root: %Element{} = root, prolog: before, epilog: after_root} = doc,
+         %Document{root: %Element{} = root, doctype: doctype, prolog: before, epilog: after_root} =
+           doc,
          initial_id,
          budget
        )
@@ -75,7 +77,7 @@ defmodule Formata.XML.XPath.Index do
         true -> namespace_scope(%{}, inherited)
       end
 
-    budget = %{budget | scope: scope}
+    budget = dtd_ids(doctype, %{budget | scope: scope})
 
     Budget.check(budget, :max_nodes, 1)
     {prolog, prev, next, budget} = sequence(before, :misc, 0, nil, 1, budget, [])
@@ -84,10 +86,52 @@ defmodule Formata.XML.XPath.Index do
     first = %Entry{node: doc, first_child: 1, stop: stop}
 
     {List.to_tuple(List.flatten([first, prolog, tree, epilog])), initial_id,
-     %{budget | scope: inherited}}
+     Map.delete(%{budget | scope: inherited}, :dtd_ids)}
   end
 
   defp build_document(_, _, _), do: invalid()
+
+  # DTD types are scoped to this document and the lexical names used in it.
+  # Keep non-ID declarations as well: a later declaration cannot override
+  # the first one for the same element and attribute.
+  defp dtd_ids(nil, budget), do: budget
+
+  defp dtd_ids(%AST{declarations: declarations}, budget),
+    do: dtd_ids(declarations, %{}, budget)
+
+  defp dtd_ids(_, _), do: invalid()
+
+  defp dtd_ids([], ids, budget), do: Map.put(budget, :dtd_ids, ids)
+
+  defp dtd_ids([%AST.Attribute{element: tag, name: name, type: type} | rest], ids, budget)
+       when is_binary(tag) and is_binary(name) do
+    budget = Budget.charge(budget, 1 + div(byte_size(tag) + byte_size(name), 256))
+    element = lexical_name(tag)
+    types = Map.get(ids, element, %{})
+    types = Map.put_new(types, lexical_name(name), type == :id)
+    dtd_ids(rest, Map.put(ids, element, types), budget)
+  end
+
+  defp dtd_ids([node | rest], ids, budget)
+       when is_struct(node, AST.Element) or is_struct(node, AST.Entity),
+       do: dtd_ids(rest, ids, Budget.charge(budget))
+
+  defp dtd_ids(_, _, _), do: invalid()
+
+  defp lexical_name(value) do
+    {prefix, local} =
+      case :binary.split(value, ":") do
+        [local] -> {nil, local}
+        [prefix, local] -> {prefix, local}
+      end
+
+    if (is_nil(prefix) or Syntax.valid_ncname?(prefix)) and Syntax.valid_ncname?(local),
+      do: {prefix, local},
+      else: invalid()
+  end
+
+  defp declared_types(%{dtd_ids: ids}, name), do: Map.get(ids, {name.prefix, name.local}, %{})
+  defp declared_types(_, _), do: %{}
 
   # A detached element retains expanded names, but not declarations made
   # on ancestors. Recover only bindings used by this element and its own
@@ -158,7 +202,11 @@ defmodule Formata.XML.XPath.Index do
     validate_name(name)
     inherited = budget.scope
     {bindings, start, budget} = namespaces(node, id, budget)
-    {attributes, _, first, budget} = sequence(attrs, :attributes, id, nil, start, budget, [])
+    types = declared_types(budget, name)
+
+    {attributes, _, first, budget} =
+      sequence(attrs, {:attributes, types}, id, nil, start, budget, [])
+
     {children, _, stop, budget} = sequence(kids, :children, id, nil, first, budget, [])
 
     entry = %Entry{
@@ -262,33 +310,37 @@ defmodule Formata.XML.XPath.Index do
   end
 
   defp sequence([node | rest], kind, parent, prev, id, budget, acc) do
-    case {kind, node} do
-      {:attributes, %Attribute{name: %Name{} = name, value: value}} ->
-        validate_name(name)
-        validate_text(value)
+    budget =
+      case {kind, node} do
+        {{:attributes, types}, %Attribute{name: %Name{} = name, value: value}} ->
+          validate_name(name)
+          validate_text(value)
+          register_id(name, value, types, parent, budget)
 
-      {k, %Comment{value: value}} when k != :attributes ->
-        validate_text(value)
+        {k, %Comment{value: value}} when k in [:misc, :children] ->
+          validate_text(value)
+          budget
 
-      {k, %ProcessingInstruction{target: target, data: data}} when k != :attributes ->
-        validate_text(target)
-        validate_text(data)
+        {k, %ProcessingInstruction{target: target, data: data}} when k in [:misc, :children] ->
+          validate_text(target)
+          validate_text(data)
+          budget
 
-      _ ->
-        invalid()
-    end
+        _ ->
+          invalid()
+      end
 
-    budget = register_id(node, parent, budget)
     leaf(node, rest, kind, parent, prev, id, budget, acc)
   end
 
   defp sequence(_, _, _, _, _, _, _), do: invalid()
 
   @xml_id {"http://www.w3.org/XML/1998/namespace", "id"}
-  defp register_id(%Attribute{name: name, value: value}, parent, budget) do
+  defp register_id(name, value, types, parent, budget) do
     key = {name.uri, name.local}
 
-    if key == @xml_id or MapSet.member?(budget.id_attributes, key) do
+    if key == @xml_id or MapSet.member?(budget.id_attributes, key) or
+         (map_size(types) > 0 and Map.get(types, {name.prefix, name.local}, false)) do
       value = trim_xml_space(value)
       valid = if key == @xml_id, do: Syntax.valid_ncname?(value), else: Syntax.valid_name?(value)
       if valid, do: %{budget | ids: Map.put_new(budget.ids, value, parent)}, else: budget
@@ -296,8 +348,6 @@ defmodule Formata.XML.XPath.Index do
       budget
     end
   end
-
-  defp register_id(_, _, budget), do: budget
 
   defp trim_xml_space(<<c, rest::binary>>) when c in [9, 10, 13, 32], do: trim_xml_space(rest)
   defp trim_xml_space(value), do: trim_tail(value, byte_size(value))

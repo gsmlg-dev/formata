@@ -2,6 +2,8 @@ defmodule Formata.XML.Parser do
   @moduledoc false
 
   alias Formata.Error
+  alias Formata.XML.DTD
+  alias Formata.XML.DTD.{Attribute, Entity}
 
   alias Formata.XML.{
     Builder,
@@ -21,6 +23,9 @@ defmodule Formata.XML.Parser do
   defstruct [
     :limits,
     :sink,
+    :dtd,
+    :entity_floor,
+    text: [],
     encoding: :detect,
     carry: "",
     phase: :start,
@@ -39,6 +44,32 @@ defmodule Formata.XML.Parser do
   ]
 
   def new(limits), do: %__MODULE__{limits: limits, sink: []}
+
+  # Standalone declarations follow the same grammar, default resolution
+  # and error positions as declarations parsed in a document.
+  def parse_doctype(raw, limits) do
+    state = %{new(limits) | encoding: :utf8}
+    check_limit(state, :max_bytes, byte_size(raw))
+    check_limit(state, :max_dtd_bytes, byte_size(raw))
+    validate(state, raw)
+
+    case Lexer.next(raw, :idle, :internal) do
+      {:token, :doctype, ""} ->
+        %{sink: [{:doctype, ast}]} = interpret(state, :doctype, raw)
+        {:ok, ast}
+
+      {:error, code, message, left} ->
+        fail_at(state, raw, byte_size(raw) - left, code, message)
+
+      {:more, {:doctype, _}} ->
+        fail_at(state, raw, byte_size(raw), :incomplete, "unfinished DOCTYPE")
+
+      _ ->
+        fail(state, :syntax, "expected a single XML document type declaration")
+    end
+  catch
+    {__MODULE__, error} -> {:error, [error]}
+  end
 
   def decode(input, limits) do
     state = %__MODULE__{limits: limits, sink: %Builder{}}
@@ -149,15 +180,15 @@ defmodule Formata.XML.Parser do
   defp scan(state, ""), do: state
 
   defp scan(state, data) do
-    case Lexer.next(data, state.mode) do
+    case Lexer.next(data, state.mode, state.limits.dtd) do
       {:more, mode} ->
         n = state.pending_bytes + byte_size(data)
-        check_token(state, n)
+        check_frame(state, n, Lexer.doctype?(mode))
         buffer(%{state | mode: mode, pending_bytes: n}, data)
 
       {:token, kind, rest} ->
         size = byte_size(data) - byte_size(rest)
-        check_token(state, state.pending_bytes + size)
+        check_frame(state, state.pending_bytes + size, kind == :doctype)
         part = binary_part(data, 0, size)
         next = token(state, kind, part)
 
@@ -169,10 +200,29 @@ defmodule Formata.XML.Parser do
 
       {:error, code, message, remaining} ->
         offset = state.pending_bytes + byte_size(data) - remaining
-        check_token(state, offset)
         # The first byte of a bad delimiter can be in an earlier chunk.
+        # Inside a DTD the only framing error is "--" followed by a non->.
+        # The third byte triggers the error, even when the dashes were split.
         raw = combine(state, data)
+
+        if state.limits.dtd == :internal and match?("<!DOCTYPE" <> _, raw),
+          do: check_frame(state, offset + 3, true),
+          else: check_token(state, offset)
+
         fail_at(state, raw, offset, code, message)
+    end
+  end
+
+  defp check_frame(state, n, false), do: check_token(state, n)
+
+  defp check_frame(%{limits: limits} = state, n, true) do
+    # Report the first byte past the tighter limit, independent of chunking.
+    case limits do
+      %{max_token_bytes: max} when max <= limits.max_dtd_bytes ->
+        check_limit(state, :max_token_bytes, min(n, max + 1))
+
+      _ ->
+        check_limit(state, :max_dtd_bytes, min(n, limits.max_dtd_bytes + 1))
     end
   end
 
@@ -203,7 +253,7 @@ defmodule Formata.XML.Parser do
     raw = combine(state, part)
     state = %{state | mode: :idle, pieces: [], blocks: [], count: 0, pending_bytes: 0}
     {line, column} = validate(state, raw)
-    next = accept(state, kind, raw)
+    next = interpret(state, kind, raw)
 
     if match?({:explicit, _}, next.encoding),
       do: fail(state, :unsupported_encoding, "missing UTF-16LE or UTF-16BE declaration")
@@ -212,7 +262,31 @@ defmodule Formata.XML.Parser do
     %{next | offset: offset, line: line, column: column}
   end
 
+  defp interpret(state, kind, raw) do
+    accept(state, kind, raw)
+  catch
+    {DTD.Limits, code, message, at, details} -> fail_at(state, raw, at, code, message, details)
+  end
+
+  defp accept(%{phase: phase, dtd: nil} = state, :doctype, raw) when phase in [:start, :prolog] do
+    case DTD.Parser.parse(raw, state.limits) do
+      {:ok, ast} ->
+        dtd = DTD.Runtime.new(ast, state.limits)
+        emit(%{state | phase: :prolog, dtd: dtd}, {:doctype, ast})
+
+      {:error, code, message, at, details} ->
+        fail_at(state, raw, at, code, message, details)
+    end
+  end
+
+  defp accept(state, :doctype, _),
+    do: fail(state, :syntax, "DOCTYPE may occur only once before the document element")
+
   defp accept(state, :text, ""), do: state
+
+  defp accept(%{phase: :content, dtd: %DTD.Runtime{}} = state, :text, raw) do
+    state |> content(raw, 0) |> flush_text()
+  end
 
   defp accept(%{phase: :content} = state, :text, raw) do
     state = charge(state)
@@ -246,15 +320,26 @@ defmodule Formata.XML.Parser do
 
   defp accept(%{phase: :content} = state, :cdata, raw) do
     value = binary_part(raw, 9, byte_size(raw) - 12)
-    emit(charge(state), {:cdata, %CDATA{value: Markup.normalize_lines(value)}})
+    # A CR introduced by a character reference in an entity cannot be
+    # preserved as literal CDATA by the XML writer. Retain it as text.
+    if state.entity_floor && String.contains?(value, "\r") do
+      append_text(state, value)
+    else
+      emit(charge(flush_text(state)), {:cdata, %CDATA{value: Markup.normalize_lines(value)}})
+    end
   end
 
   defp accept(state, :cdata, _), do: fail(state, :syntax, "CDATA outside the XML root")
 
   defp accept(state, :markup, raw) do
-    case Markup.parse(raw, state.limits.max_attributes) do
+    mode = if state.dtd, do: :raw, else: :decode
+
+    case Markup.parse(raw, state.limits.max_attributes, mode) do
       {:start, tag, attrs, empty} ->
-        open(state, tag, attrs, empty)
+        {attrs, dtd} =
+          if state.dtd, do: Attribute.resolve(state.dtd, tag, attrs), else: {attrs, nil}
+
+        open(%{state | dtd: dtd}, tag, attrs, empty)
 
       {:end, tag} ->
         close(state, tag)
@@ -296,6 +381,79 @@ defmodule Formata.XML.Parser do
     end
   end
 
+  # Adjacent literal and replacement text belongs to one XML text node.
+  # Keep pieces reversed across nested entities and flatten once per node.
+  defp content(state, raw, base) do
+    mode = if state.entity_floor, do: :entity_text, else: :dtd_text
+
+    case References.next(raw, mode) do
+      {:ok, text} ->
+        append_text(state, text)
+
+      {:error, code, message, at} ->
+        DTD.Limits.fail(code, message, base + at)
+
+      {:entity, before, name, rest, at} ->
+        state = state |> append_text(before) |> include(name, base + at)
+        content(state, rest, base + byte_size(raw) - byte_size(rest))
+    end
+  end
+
+  defp append_text(state, ""), do: state
+  defp append_text(%{text: []} = state, part), do: %{charge(state) | text: [part]}
+  defp append_text(state, part), do: %{state | text: [part | state.text]}
+
+  defp flush_text(%{text: []} = state), do: state
+  defp flush_text(%{text: [one]} = state), do: emit(%{state | text: []}, {:text, one})
+
+  defp flush_text(state) do
+    text = state.text |> Enum.reverse() |> IO.iodata_to_binary()
+    emit(%{state | text: []}, {:text, text})
+  end
+
+  # Parse each replacement as a separate, balanced content fragment. The
+  # caller's namespace scope and all node, attribute and entity budgets apply.
+  # Diagnostics refer to the outer reference in the original input.
+  defp include(state, name, at) do
+    {value, dtd} = Entity.enter(state.dtd, name, at)
+    nested = fragment(%{state | dtd: dtd, entity_floor: state.depth}, value)
+    if nested.depth != state.depth, do: fail(nested, :syntax, "unclosed element in XML entity")
+    %{nested | entity_floor: state.entity_floor, dtd: Entity.leave(nested.dtd)}
+  catch
+    {DTD.Limits, code, message, _, details} -> DTD.Limits.fail(code, message, at, details)
+    {__MODULE__, error} -> DTD.Limits.fail(error.code, error.message, at, error.details)
+  end
+
+  defp fragment(state, ""), do: state
+
+  defp fragment(state, data) do
+    case Lexer.next(data, :idle) do
+      {:token, kind, rest} ->
+        size = byte_size(data) - byte_size(rest)
+        check_token(state, size)
+        raw = binary_part(data, 0, size)
+
+        next =
+          case kind do
+            :text -> content(state, raw, 0)
+            :cdata -> accept(state, kind, raw)
+            _ -> accept(flush_text(state), kind, raw)
+          end
+
+        fragment(next, rest)
+
+      {:more, :text} ->
+        check_token(state, byte_size(data))
+        content(state, data, 0)
+
+      {:more, _} ->
+        fail(state, :syntax, "incomplete markup in XML entity")
+
+      {:error, code, message, _} ->
+        fail(state, code, message)
+    end
+  end
+
   defp misc(%{phase: :start} = state), do: %{state | phase: :prolog}
   defp misc(state), do: state
 
@@ -330,6 +488,9 @@ defmodule Formata.XML.Parser do
         fail(state, code, message)
     end
   end
+
+  defp close(%{depth: depth, entity_floor: depth} = state, _),
+    do: fail(state, :syntax, "an entity cannot close an enclosing element")
 
   defp close(%{stack: [{tag, name, _} | rest]} = state, tag) do
     phase = if rest == [], do: :after_root, else: :content
@@ -406,9 +567,15 @@ defmodule Formata.XML.Parser do
 
   defp fail(state, code, message, details \\ %{}) do
     kind =
-      if code in [:doctype, :unsupported_version, :unsupported_encoding],
-        do: :unsupported,
-        else: :parse
+      if code in [
+           :doctype,
+           :unsupported_version,
+           :unsupported_encoding,
+           :unsupported_dtd,
+           :external_entity
+         ],
+         do: :unsupported,
+         else: :parse
 
     error =
       Error.new(kind, code, message,

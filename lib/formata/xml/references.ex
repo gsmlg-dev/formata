@@ -8,11 +8,15 @@ defmodule Formata.XML.References do
   # passed the parser's UTF-8 and XML Char checks.
   @spec decode(binary, :text | :attribute) ::
           {:ok, binary} | {:error, atom, binary, non_neg_integer}
-  def decode(input, mode) do
+  def decode(input, mode), do: next(input, mode)
+
+  # Return a general entity boundary without consuming the following text.
+  # An internal replacement has already undergone XML line-end normalization.
+  def next(input, mode) do
     special =
       case mode do
-        :text -> ["&", "\r", "]]>"]
-        :attribute -> ["&", "\r", "\n", "\t", "<"]
+        m when m in [:text, :dtd_text, :entity_text] -> ["&", "\r", "]]>"]
+        _ -> ["&", "\r", "\n", "\t", "<"]
       end
 
     case :binary.match(input, special) do
@@ -30,41 +34,54 @@ defmodule Formata.XML.References do
 
   defp scan(<<"&", rest::binary>>, mode, acc, size) do
     case reference(rest) do
-      {codepoint, tail} -> scan(tail, mode, <<acc::binary, codepoint::utf8>>, size)
-      {:error, code, message} -> {:error, code, message, size - byte_size(rest) - 1}
+      {codepoint, tail} ->
+        scan(tail, mode, <<acc::binary, codepoint::utf8>>, size)
+
+      {:error, :unknown_entity, _} when mode not in [:text, :attribute] ->
+        {name, ";" <> tail} = Syntax.take_name(rest)
+        {:entity, acc, name, tail, size - byte_size(rest) - 1}
+
+      {:error, code, message} ->
+        {:error, code, message, size - byte_size(rest) - 1}
     end
   end
 
-  defp scan(<<"]]>", rest::binary>>, :text, _, size),
+  defp scan(<<"]]>", rest::binary>>, mode, _, size) when mode in [:text, :dtd_text, :entity_text],
     do: {:error, :syntax, "literal ]]> in XML character data", size - byte_size(rest) - 3}
 
-  defp scan(<<"<", rest::binary>>, :attribute, _, size),
-    do: {:error, :syntax, "literal < in an XML attribute", size - byte_size(rest) - 1}
+  defp scan(<<"<", rest::binary>>, mode, _, size)
+       when mode in [:attribute, :dtd_attribute, :entity_attribute],
+       do: {:error, :syntax, "literal < in an XML attribute", size - byte_size(rest) - 1}
 
-  defp scan(<<"\r\n", rest::binary>>, mode, acc, size),
+  defp scan(<<"\r", rest::binary>>, :entity_text, acc, size),
+    do: scan(rest, :entity_text, <<acc::binary, 13>>, size)
+
+  defp scan(<<"\r\n", rest::binary>>, mode, acc, size) when mode != :entity_attribute,
     do: scan(rest, mode, <<acc::binary, line_break(mode)>>, size)
 
   defp scan(<<"\r", rest::binary>>, mode, acc, size),
     do: scan(rest, mode, <<acc::binary, line_break(mode)>>, size)
 
-  defp scan(<<c, rest::binary>>, :attribute, acc, size) when c in [?\t, ?\n],
-    do: scan(rest, :attribute, <<acc::binary, 32>>, size)
+  defp scan(<<c, rest::binary>>, mode, acc, size)
+       when mode in [:attribute, :dtd_attribute, :entity_attribute] and c in [?\t, ?\n],
+       do: scan(rest, mode, <<acc::binary, 32>>, size)
 
   defp scan(<<c, rest::binary>>, mode, acc, size),
     do: scan(rest, mode, <<acc::binary, c>>, size)
 
-  defp line_break(:text), do: ?\n
-  defp line_break(:attribute), do: 32
+  defp line_break(mode) when mode in [:text, :dtd_text], do: ?\n
+  defp line_break(_), do: 32
 
-  defp reference(<<"amp;", rest::binary>>), do: {?&, rest}
-  defp reference(<<"lt;", rest::binary>>), do: {?<, rest}
-  defp reference(<<"gt;", rest::binary>>), do: {?>, rest}
-  defp reference(<<"apos;", rest::binary>>), do: {?', rest}
-  defp reference(<<"quot;", rest::binary>>), do: {?", rest}
-  defp reference(<<"#x", rest::binary>>), do: digits(rest, 16, nil)
-  defp reference(<<"#", rest::binary>>), do: digits(rest, 10, nil)
+  @doc false
+  def reference(<<"amp;", rest::binary>>), do: {?&, rest}
+  def reference(<<"lt;", rest::binary>>), do: {?<, rest}
+  def reference(<<"gt;", rest::binary>>), do: {?>, rest}
+  def reference(<<"apos;", rest::binary>>), do: {?', rest}
+  def reference(<<"quot;", rest::binary>>), do: {?", rest}
+  def reference(<<"#x", rest::binary>>), do: digits(rest, 16, nil)
+  def reference(<<"#", rest::binary>>), do: digits(rest, 10, nil)
 
-  defp reference(rest) do
+  def reference(rest) do
     case Syntax.take_name(rest) do
       {name, <<";", _::binary>>} ->
         if Syntax.valid_ncname?(name),

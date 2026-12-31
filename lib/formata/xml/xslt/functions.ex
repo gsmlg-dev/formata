@@ -31,7 +31,7 @@ defmodule Formata.XML.XSLT.Functions do
     {result, if(is_binary(result), do: Budget.string(budget, result), else: budget)}
   end
 
-  # The XML parser rejects DTDs, so there are no unparsed entity declarations.
+  # The internal DTD profile does not support unparsed entities.
   # The argument is still evaluated and consumes the shared operation budget.
   defp evaluate("unparsed-entity-uri", _, _), do: ""
 

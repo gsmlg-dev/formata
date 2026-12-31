@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.24.0"}
+    {:formata, "~> 0.25.0"}
   ]
 end
 ```
@@ -267,7 +267,7 @@ Compilation shares the byte budget across schemas and defaults to
 `max_documents: 64`, `max_components: 100_000` and `max_derivation_depth: 64`.
 Validation defaults to `max_operations: 2_000_000`. For `xs:ENTITY` and
 `xs:ENTITIES`, pass a trusted set of declared names as `:unparsed_entities`
-at validation time. DTDs remain disabled.
+at validation time. Internal DTDs cannot supply unparsed entities.
 
 The default `lexical_mode: :standard` uses current runtime character categories.
 Compile with `lexical_mode: :legacy` for historical Unicode 3.2 categories,
@@ -519,14 +519,27 @@ iex> Formata.convert(json, :json, :xml, transforms: [&Formata.XML.from_map/1])
 `Formata.XML.Stream.decode_stream/2` accepts an enumerable of binary chunks
 and yields events. For manual control use `new/1`, `feed/2`, and `finish/1`.
 Only a successful finish confirms a complete document. The streaming parser
-retains the open element stack and the current unfinished token.
+retains the open element stack, the current unfinished token and any
+enabled DTD declaration tables.
 
 Per-call defaults are `max_bytes: 16_777_216`, `max_depth: 128` (root at
 zero), `max_nodes: 100_000`, and `max_attributes: 256` per element, including
 namespace declarations. The parser accepts the five predefined entities and
-numeric character references. It rejects DOCTYPE and user-defined entities
-and never loads external resources. XSD validation runs separately on a
-complete document or standalone element.
+numeric character references. DOCTYPE is disabled by default.
+XSD validation runs separately on a complete document or standalone element.
+
+### Internal DTDs
+
+Use `dtd: :internal` to process an internal subset while decoding XML.
+`Formata.XML.DTD.parse/2` also accepts a standalone DOCTYPE declaration.
+Formata expands internal general entities, applies attribute defaults and
+records declared ID types for XPath and XSLT. The parsed declaration is
+available as `document.doctype`. Serialization writes expanded XML and
+omits the declaration.
+
+This is a non-validating XML parser. External DTDs, external entities and
+parameter entities remain disabled. See the [DTD guide](docs/xml-dtd.md)
+for the supported grammar, resource limits and examples.
 
 ### Streaming XPath
 
@@ -583,7 +596,7 @@ iex> Formata.XML.xpath(doc, "number(id($key))", variables: %{"key" => "x"})
 For several queries on the same tree, call `Formata.XML.XPath.prepare/2`
 once and pass the returned context to `Formata.XML.xpath/3`. The
 [XPath guide](docs/xpath.md) covers index reuse, node-set variables,
-resource limits and the DTD-free ID model. Extension functions are unsupported.
+resource limits and ID lookup. Extension functions are unsupported.
 
 ### XSLT transformations
 

@@ -86,7 +86,8 @@ checking their names, presence or values. Review that wildcard if attributes
 such as `xml:lang` require stricter constraints.
 
 The API performs no file or network I/O. Schema location hints are ignored.
-DTDs and external entities are unsupported.
+Pass `dtd: :internal` to infer from expanded samples with
+[internal DTDs](xml-dtd.md). External entities are unsupported.
 
 ## Limits and errors
 
