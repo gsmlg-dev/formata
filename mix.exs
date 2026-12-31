@@ -1,7 +1,7 @@
 defmodule Formata.MixProject do
   use Mix.Project
 
-  @version "0.21.0"
+  @version "0.22.0"
   @source_url "https://github.com/gsmlg-dev/formata"
 
   def project do
