@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-31
+
+### XML input encodings
+
+- Decode UTF-16 with a BOM, declared UTF-16LE and UTF-16BE without a BOM, ISO-8859-1 and US-ASCII alongside UTF-8. Reject conflicting declarations, invalid units and truncated characters.
+- Share incremental decoding across tree and stream parsing, XPath, canonicalization, XSD, inference, XSLT and XML resolvers. Decoded strings and explicit encoding fields use UTF-8.
+- Keep input limits and error offsets in original bytes including the BOM. Streaming token limits count decoded UTF-8 bytes excluding the BOM.
+- Exercise 312 W3C XML cases whole and byte by byte. Run Xalan against original input bytes. Both profiles add a UTF-16 match. Four more default results pass the same-encoding XML tree comparison, bringing default matches to 1,568 and Xalan compatibility with raw output enabled to 1,643 of 1,690.
+
 ## [0.23.0] - 2026-12-31
 
 ### XSLT 1.0 output and Xalan compatibility

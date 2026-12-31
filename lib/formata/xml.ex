@@ -20,6 +20,27 @@ defmodule Formata.XML do
   For XML transformations using XSLT templates see `Formata.XML.XSLT`.
   For canonical document and subtree output see `Formata.XML.C14N`.
 
+  ## Input encodings
+
+  Pass the original bytes. Tree and stream parsing, XSD, XSLT and their
+  XML resolvers use the same rules for each document.
+
+  | Input | Byte order mark (BOM) | XML encoding declaration |
+  | --- | --- | --- |
+  | UTF-8 | Optional | Optional, defaults to UTF-8 |
+  | UTF-16 | Required, selects byte order | Omitted or `UTF-16` |
+  | UTF-16LE or UTF-16BE | Absent | Required, must match the byte order |
+  | ISO-8859-1 or US-ASCII | Absent | Required, `ASCII` also names US-ASCII |
+
+  Encoding names are case-insensitive. Unsupported names and conflicting
+  declarations fail with `:unsupported_encoding`. Invalid or truncated
+  character sequences fail with `:invalid_character`.
+
+  The decoded tree and events contain UTF-8 strings. A declared encoding
+  becomes `"UTF-8"`. An omitted encoding stays `nil`. The BOM is consumed
+  once and is absent from the tree. Error offsets and the input byte limit
+  count original bytes, including the BOM.
+
   ## Options
 
     * `:max_bytes` — input or serialized output bytes (default 16 MiB).

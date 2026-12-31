@@ -281,8 +281,16 @@ model. Only the root namespace and unqualified application names are supported.
 
 ### XML
 
-The UTF-8 XML 1.0 parser is implemented in Elixir. One lexer recognizes token
-boundaries across arbitrary chunks, including splits in UTF-8 characters,
+The XML 1.0 parser is implemented in Elixir. The input decoder recognizes
+the BOM or the initial bytes of a UTF-16 declaration. UTF-8 goes directly
+to the lexer. For ASCII-compatible input, the declaration parser selects
+the decoder before processing the rest of the same chunk. Conversion uses
+blocks of at most 8 KiB of new input and carries up to three unfinished
+bytes. The parser measures the original width of validated token prefixes
+for byte offsets without storing a per-character index.
+
+One lexer recognizes token boundaries across arbitrary chunks, including
+splits in UTF-8 characters,
 quoted attributes, and multi-byte delimiters. A single parser checks document
 order, name bindings, references, and budgets. The document builder folds
 events into ordered children. The streaming API returns events directly and
@@ -317,9 +325,9 @@ MIX_ENV=test python3 scripts/check_xml_conformance.py xmlts20130923.tar.gz
 ```
 
 The script verifies the archive SHA-256, selects XML 1.0 Fifth Edition cases
-from eight catalogs, and excludes cases requiring DTDs, entity files, or
-namespace-unaware processing. Positive inputs must use UTF-8. The profile
-contains 68 well-formed and 239 malformed inputs. Each is tested whole and
+from ten catalogs, and excludes cases requiring DTDs, entity files, or
+namespace-unaware processing. The profile contains 70 well-formed and 242
+malformed inputs, including UTF-16 and BOM conflicts. Each is tested whole and
 byte by byte. Accepted documents must also survive encoding and reparsing
 with the same tree. This is a scoped regression check, not a full XML
 conformance claim.
@@ -434,7 +442,7 @@ resolution code. See the [XSLT guide](xslt.md) for the supported subset.
 `Formata.XML.C14N` supports the full document and single-element subtree
 cases of [Canonical XML 1.0](https://www.w3.org/TR/2001/REC-xml-c14n-20010315/)
 and [Exclusive XML Canonicalization 1.0](https://www.w3.org/TR/xml-exc-c14n/),
-within Formata's UTF-8, DTD-free XML profile. It does not implement arbitrary
+within Formata's DTD-free XML profile. It does not implement arbitrary
 node-set transforms, Canonical XML 1.1, or XML signatures.
 
 The normal and canonical writers share structural validation, namespace

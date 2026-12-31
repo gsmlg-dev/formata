@@ -2,7 +2,6 @@
 
 import hashlib
 import pathlib
-import re
 import subprocess
 import sys
 import tarfile
@@ -17,9 +16,14 @@ CATALOGS = [
     "ibm/ibm_oasis_not-wf.xml",
     "oasis/oasis.xml",
     "sun/sun-valid.xml",
+    "sun/sun-invalid.xml",
     "sun/sun-not-wf.xml",
     "eduni/errata-4e/errata4e.xml",
+    "eduni/misc/ht-bh.xml",
 ]
+# Preserve the original bytes, even for malformed inputs.
+DOCTYPES = tuple("<!DOCTYPE".encode(codec) for codec in ("ascii", "utf-16le", "utf-16be"))
+
 
 # The suite distinguishes validity against a DTD from well-formedness.
 # "invalid" means well-formed, so a non-validating parser must accept it.
@@ -37,15 +41,9 @@ def cases(archive):
             if test.get("VERSION", "1.0") != "1.0" or test.get("ENTITIES", "none") != "none":
                 continue
             src = archive.extractfile(str(path.parent / test.attrib["URI"])).read()
-            if b"<!DOCTYPE" in src:
+            if any(marker in src for marker in DOCTYPES):
                 continue
             accept = test.get("TYPE") != "not-wf"
-            if accept:
-                decl = re.match(rb"(?:\xef\xbb\xbf)?<\?xml\s+.*?encoding\s*=\s*['\"]([^'\"]+)", src, re.S)
-                if decl and decl.group(1).upper() != b"UTF-8":
-                    continue
-                if src.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00<", b"<\x00")):
-                    continue
             yield test.attrib["ID"], accept, src
 
 

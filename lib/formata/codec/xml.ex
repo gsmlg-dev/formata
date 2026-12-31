@@ -1,8 +1,8 @@
 defmodule Formata.Codec.XML do
   @moduledoc """
-  XML 1.0 (UTF-8) adapter. Decoding returns a `Formata.XML.Document`.
-  Encoding accepts a document or a root element. See `Formata.XML` for the
-  supported XML profile, per-call limits, and explicit projections.
+  XML 1.0 adapter. Decoding returns a `Formata.XML.Document`. Encoding
+  accepts a document or a root element. See `Formata.XML` for supported input
+  encodings, per-call limits and explicit projections.
   """
   @behaviour Formata.Codec
 

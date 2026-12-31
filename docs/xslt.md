@@ -3,7 +3,7 @@
 Use `Formata.XML.transform/3` for a single transformation or
 `Formata.XML.XSLT.compile/2` to prepare a stylesheet once. Pass the compiled
 value or the original stylesheet to `Formata.XML.XSLT.transform/3`. The first
-argument is always the source document. Both inputs accept UTF-8 XML,
+argument is always the source document. Both inputs accept XML bytes,
 `Formata.XML.Document` or a standalone `Formata.XML.Element`. A standalone
 element must include the namespace declarations needed by its subtree.
 
@@ -155,7 +155,7 @@ source = ~s(<order sku="A"/>)
 
 The resolver receives `%{kind: :document, location: ref, base_uri: base, uri: uri}`.
 The location excludes the fragment, and the URI is the resolved catalog key.
-Return `{:ok, input}` with UTF-8 XML, a document or a standalone element.
+Return `{:ok, input}` with XML bytes, a document or a standalone element.
 Return `{:error, reason}` for an unavailable entry. A missing resolver or
 lookup failure produces `:resolution_failed`. An invalid reply produces
 `:invalid_resolver`. The XML parser rejects DTDs in every input.
@@ -252,10 +252,11 @@ Omit the argument to identify the current context node.
 `xsl:output` accepts `UTF-8` (the default), `UTF-16` (little endian with a
 byte-order mark), `ISO-8859-1` and `US-ASCII` (also `ASCII`). Names are
 case-insensitive. The XML declaration and HTML charset metadata identify
-the selected encoding. Binary inputs and strings in the public document
-tree stay UTF-8. The final `:max_output_bytes` includes the mark and the
-bytes of character references. Temporary UTF-8 buffers allow for the
-difference in size between encodings.
+the selected encoding. Each source, stylesheet or resolved document can
+use a different [XML input encoding](xml-stability.md#xml-input-encodings).
+The public tree uses UTF-8 strings. The final `:max_output_bytes` includes
+the mark and the bytes of character references. Temporary UTF-8 buffers
+allow for the difference in size between encodings.
 
 In XML text and attribute values, an unrepresentable character becomes a
 decimal reference. CDATA sections close around references and reopen
@@ -356,23 +357,26 @@ Download the [pinned Apache Xalan tests](https://codeload.github.com/apache/xala
 and run `mix run --no-start scripts/check_xslt_conformance.exs /path/to/xalan.zip`.
 The offline runner verifies SHA-256 and pairs 1,690 `conf-gold` output files
 with same-stem XML and XSL inputs. Seven outputs lack matching inputs.
-The resolver only reads archive fixtures. ISO-8859-1 XML inputs are
-transcoded to UTF-8. The runner loads the supplied `.param` language
+The resolver only reads archive fixtures. XML and XSL inputs are passed
+through as original bytes. The runner loads the supplied `.param` language
 settings for three sorting cases. Expected bytes are unchanged.
 
 HTML and text require exact bytes. XML also accepts equivalent parsed
-trees, ignoring the declaration, prefix spelling, attribute order,
+trees when the wire encodings agree. Tree comparison ignores the rest of
+the declaration, prefix spelling, attribute order,
 namespace declarations and CDATA boundaries. Each run verifies both
 profiles against separate lists of case names and outcomes in
 `scripts/fixtures/`.
 
-| 0.23.0 profile | Matched | Gaps | Baseline |
+| 0.24.0 profile | Matched | Gaps | Baseline |
 | --- | ---: | ---: | --- |
-| Default options | 1,563 | 127 | `xslt-default-gaps.txt` |
-| `compatibility: :xalan` and explicit permission for raw output | 1,642 | 48 | `xslt-gaps.txt` |
+| Default options | 1,568 | 122 | `xslt-default-gaps.txt` |
+| `compatibility: :xalan` and explicit permission for raw output | 1,643 | 47 | `xslt-gaps.txt` |
 
-Both retain all 1,560 matches from 0.22.0. Of the 48 compatibility gaps,
-29 involve disabled DTDs. Other differences include legacy encodings,
+Both profiles retain every match from 0.23.0 and now match the UTF-16
+case `output80`. Four more default results now compare equal as parsed
+single-byte XML despite serialization differences. Of the 47 compatibility
+gaps, 29 involve disabled DTDs. Other differences include legacy encodings,
 serialization details, stylesheet diagnostics and vendor information.
 
 Any change fails the check. Use `--list` to inspect compatibility gaps,

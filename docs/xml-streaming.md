@@ -1,10 +1,14 @@
 # Streaming XPath
 
 Use `Formata.XML.Stream.xpath/3` when a large document contains repeated
-records and only selected nodes matter. It accepts a UTF-8 binary or an
+records and only selected nodes matter. It accepts an XML binary or an
 enumerable of binary chunks. A file stream lets the parser release old
 chunks. If you provide one large binary, that binary stays live during
 enumeration.
+
+Feed original bytes in any [supported encoding](xml-stability.md#xml-input-encodings).
+A chunk boundary may split the BOM, declaration or surrogate pair. The
+parser transcodes incrementally and emits UTF-8 strings.
 
 ```elixir
 alias Formata.XML.Stream, as: XMLStream
@@ -83,12 +87,12 @@ serializing a detached subtree.
 
 | Option | Default | Scope |
 | --- | ---: | --- |
-| `:max_bytes` | 16 MiB | Entire XML input |
+| `:max_bytes` | 16 MiB | Original bytes including any BOM |
 | `:max_nodes` | 100,000 | XML parser nodes across all chunks |
 | `:max_depth` | 128 | Element nesting, root at depth 0 |
 | `:max_attributes` | 256 | Per start tag including namespace declarations |
 | `:max_operations` | 2,000,000 | Shared path tests, active steps, predicates and string operations |
-| `:max_token_bytes` | 16 MiB | Raw bytes of any single markup or text token, including unfinished tokens |
+| `:max_token_bytes` | 16 MiB | UTF-8 bytes of one markup or text token, including unfinished tokens, excluding the BOM |
 | `:max_string_bytes` | 16 MiB | XPath strings, selected leaf values and candidate text runs |
 | `:max_match_nodes` | 100,000 | Nodes, attributes and namespace declarations per captured outer subtree |
 | `:max_match_bytes` | 16 MiB | Payload bytes of names, local declarations and values per captured outer subtree |

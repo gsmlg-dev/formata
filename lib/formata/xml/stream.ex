@@ -1,6 +1,6 @@
 defmodule Formata.XML.Stream do
   @moduledoc """
-  Incremental XML parser for a single UTF-8 document. Uses the same syntax,
+  Incremental XML parser for one document. Uses the same encodings, syntax,
   namespace resolution and limits as `Formata.XML.decode/2`. Each feed
   produces complete events in document order. The parser retains open names,
   namespace scopes and one unfinished token, never a tree of completed nodes.
@@ -25,7 +25,9 @@ defmodule Formata.XML.Stream do
 
   A start event has an element with empty children. Empty tags also emit an
   end event. Events are provisional until `finish/1` succeeds. The input may
-  be split at any byte, even within a UTF-8 code point or markup delimiter.
+  be split at any byte, even within a BOM, character or surrogate pair.
+  The document limit counts original bytes, including the BOM. Token limits
+  count UTF-8 bytes before line-end normalization and reference expansion.
   """
   alias Formata.XML.Stream.Selector
 
@@ -68,7 +70,7 @@ defmodule Formata.XML.Stream do
   defdelegate compile_xpath(expression, opts \\ []), to: Selector, as: :compile
 
   @doc """
-  Lazily selects XPath nodes from UTF-8 XML or binary chunks.
+  Lazily selects XPath nodes from XML bytes or binary chunks.
   Each item is `{:ok, node}` or a terminal `{:error, errors}`. Matches are
   provisional until the stream finishes. Early termination closes the
   producer and leaves the rest of the input unchecked.
@@ -91,7 +93,7 @@ defmodule Formata.XML.Stream do
 
   @doc """
   Creates an immutable parser state with the options accepted by Formata.XML.
-  Optionally bound the size of each raw token with `:max_token_bytes`.
+  Optionally bound the size of each token in UTF-8 bytes with `:max_token_bytes`.
   """
   @spec new(keyword) :: {:ok, t()} | {:error, Formata.XML.errors()}
   def new(opts \\ []) do

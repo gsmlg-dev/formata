@@ -16,7 +16,10 @@ defmodule Formata.XML.Attribute do
 end
 
 defmodule Formata.XML.Declaration do
-  @moduledoc "The optional XML declaration. Absent encoding and standalone fields are nil."
+  @moduledoc """
+  The optional XML declaration. Decoding normalizes an explicit encoding
+  to `"UTF-8"`. Absent encoding and standalone fields are `nil`.
+  """
   defstruct version: "1.0", encoding: nil, standalone: nil
 
   @type t :: %__MODULE__{

@@ -15,8 +15,11 @@ defmodule Formata.XML.MarkupTest do
 
     assert {:error, :unsupported_version, _, _} = Markup.parse("<?xml version='1.1'?>", 0)
 
+    assert {:declaration, %Declaration{encoding: "ISO-8859-1"}} =
+             Markup.parse("<?xml version='1.0' encoding='iso-8859-1'?>", 0)
+
     assert {:error, :unsupported_encoding, _, _} =
-             Markup.parse("<?xml version='1.0' encoding='ISO-8859-1'?>", 0)
+             Markup.parse("<?xml version='1.0' encoding='ISO-8859-2'?>", 0)
 
     for input <- [
           "<?xml?>",

@@ -2,9 +2,10 @@ defmodule Formata.Schema.XMLSchema do
   @moduledoc """
   Compile a subset of XML Schema 1.0 and validate XML trees.
 
-  Both inputs may be UTF-8 XML, a `Formata.XML.Document` or a standalone
-  `Formata.XML.Element`. Names are compared by namespace URI and local name.
-  The validator never fetches schemas or modifies the instance.
+  Both inputs may be XML bytes accepted by `Formata.XML`, a
+  `Formata.XML.Document` or a standalone `Formata.XML.Element`. Names are
+  compared by namespace URI and local name. The validator never fetches
+  schemas or modifies the instance.
 
       iex> xsd = ~s(<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="n" type="xs:int"/></xs:schema>)
       iex> {:ok, schema} = Formata.Schema.xml_schema(xsd)

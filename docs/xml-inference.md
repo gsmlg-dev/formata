@@ -1,7 +1,8 @@
 # Inferring XML Schema from examples
 
 Use `Formata.Schema.XMLInference` to generate an XSD 1.0 starting point from
-a sample or a nonempty list of samples. Inputs can mix UTF-8 XML binaries,
+a sample or a nonempty list of samples. Inputs can mix XML binaries in
+supported encodings,
 `Formata.XML.Document` trees and standalone `Formata.XML.Element` trees.
 A standalone root needs the namespace bindings used in its subtree.
 

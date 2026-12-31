@@ -8,6 +8,7 @@ defmodule Formata.XML.Parser do
     CDATA,
     Comment,
     Element,
+    Encoding,
     Lexer,
     Markup,
     Namespaces,
@@ -20,6 +21,8 @@ defmodule Formata.XML.Parser do
   defstruct [
     :limits,
     :sink,
+    encoding: :detect,
+    carry: "",
     phase: :start,
     stack: [],
     depth: 0,
@@ -28,6 +31,7 @@ defmodule Formata.XML.Parser do
     pieces: [],
     blocks: [],
     count: 0,
+    pending_bytes: 0,
     bytes: 0,
     offset: 0,
     line: 1,
@@ -48,12 +52,21 @@ defmodule Formata.XML.Parser do
   def feed(state, chunk) do
     bytes = state.bytes + byte_size(chunk)
     check_limit(state, :max_bytes, bytes)
-    {:ok, scan(%{state | bytes: bytes}, chunk)}
+    {:ok, input(%{state | bytes: bytes}, chunk)}
   catch
     {__MODULE__, error} -> {:error, [error]}
   end
 
   def finish(state) do
+    state =
+      case state do
+        %{encoding: :detect, carry: bytes} -> start(state, bytes, Encoding.at_eof(bytes))
+        _ -> state
+      end
+
+    # Resolving a short prefix at EOF can itself leave an odd UTF-16 byte.
+    if state.carry != "", do: invalid_unit(state)
+
     state =
       case state.mode do
         :idle ->
@@ -64,7 +77,6 @@ defmodule Formata.XML.Parser do
 
         _ ->
           pending = combine(state, "")
-          validate(state, pending)
           fail_at(state, pending, byte_size(pending), :incomplete, "unfinished XML markup")
       end
 
@@ -77,32 +89,95 @@ defmodule Formata.XML.Parser do
     {__MODULE__, error} -> {:error, [error]}
   end
 
+  defp input(state, ""), do: state
+
+  defp input(%{encoding: enc} = state, data) when enc in [:default, :utf8],
+    do: scan(state, data)
+
+  # A partial signature must never force a copy of the following chunk.
+  defp input(%{encoding: :detect, carry: prefix} = state, chunk) when prefix != "" do
+    n = min(4 - byte_size(prefix), byte_size(chunk))
+    <<part::binary-size(^n), rest::binary>> = chunk
+    state |> detect(prefix <> part) |> input(rest)
+  end
+
+  defp input(%{encoding: :detect} = state, chunk), do: detect(state, chunk)
+
+  # Bound each transcoding allocation regardless of the caller's chunk size.
+  defp input(state, <<part::binary-size(8192), tail::binary>>) do
+    state |> transcode(part) |> input(tail)
+  end
+
+  defp input(state, data), do: transcode(state, data)
+
+  defp detect(state, data) do
+    case Encoding.detect(data) do
+      :more -> %{state | carry: :binary.copy(data)}
+      :unsupported -> fail(state, :unsupported_encoding, "UTF-32 XML is unsupported")
+      detected -> start(state, data, detected)
+    end
+  end
+
+  defp start(state, data, {enc, skip}) do
+    bytes = binary_part(data, skip, byte_size(data) - skip)
+    input(%{state | encoding: enc, carry: "", offset: skip}, bytes)
+  end
+
+  defp transcode(state, data) do
+    bytes = if state.carry == "", do: data, else: state.carry <> data
+    state = %{state | carry: ""}
+
+    case Encoding.decode(state.encoding, bytes) do
+      decoded when is_binary(decoded) -> scan(state, decoded)
+      {:incomplete, decoded, carry} -> scan(%{state | carry: carry}, decoded)
+      {:error, prefix} -> invalid_unit(scan(state, prefix))
+    end
+  end
+
+  defp invalid_unit(state) do
+    pending = combine(state, "")
+
+    fail_at(
+      state,
+      pending,
+      byte_size(pending),
+      :invalid_character,
+      "invalid or truncated XML input character"
+    )
+  end
+
   defp scan(state, ""), do: state
 
   defp scan(state, data) do
     case Lexer.next(data, state.mode) do
       {:more, mode} ->
-        check_token(state, 0)
-        buffer(%{state | mode: mode}, data)
+        n = state.pending_bytes + byte_size(data)
+        check_token(state, n)
+        buffer(%{state | mode: mode, pending_bytes: n}, data)
 
       {:token, kind, rest} ->
-        check_token(state, byte_size(rest))
         size = byte_size(data) - byte_size(rest)
+        check_token(state, state.pending_bytes + size)
         part = binary_part(data, 0, size)
-        scan(token(state, kind, part), rest)
+        next = token(state, kind, part)
+
+        # Only an ASCII-compatible XML declaration can switch decoding
+        # mid-feed. In UTF-16 the entire block is already transcoded.
+        if state.encoding == :default and next.encoding in [:latin1, :ascii],
+          do: input(next, rest),
+          else: scan(next, rest)
 
       {:error, code, message, remaining} ->
-        check_token(state, remaining)
+        offset = state.pending_bytes + byte_size(data) - remaining
+        check_token(state, offset)
         # The first byte of a bad delimiter can be in an earlier chunk.
         raw = combine(state, data)
-        fail_at(state, raw, byte_size(raw) - remaining, code, message)
+        fail_at(state, raw, offset, code, message)
     end
   end
 
-  # Count both the fragments on previous feeds and this token's slice.
-  # The document decoder does not set a separate streaming token limit.
-  defp check_token(%{limits: %{max_token_bytes: _}} = state, rest),
-    do: check_limit(state, :max_token_bytes, state.bytes - state.offset - rest)
+  defp check_token(%{limits: %{max_token_bytes: _}} = state, n),
+    do: check_limit(state, :max_token_bytes, n)
 
   defp check_token(_, _), do: :ok
 
@@ -126,17 +201,16 @@ defmodule Formata.XML.Parser do
 
   defp token(state, kind, part) do
     raw = combine(state, part)
-    state = %{state | mode: :idle, pieces: [], blocks: [], count: 0}
-    {state, raw} = strip_bom(state, raw)
+    state = %{state | mode: :idle, pieces: [], blocks: [], count: 0, pending_bytes: 0}
     {line, column} = validate(state, raw)
     next = accept(state, kind, raw)
-    %{next | offset: state.offset + byte_size(raw), line: line, column: column}
+
+    if match?({:explicit, _}, next.encoding),
+      do: fail(state, :unsupported_encoding, "missing UTF-16LE or UTF-16BE declaration")
+
+    offset = state.offset + Encoding.source_size(state.encoding, raw)
+    %{next | offset: offset, line: line, column: column}
   end
-
-  defp strip_bom(%{offset: 0} = state, <<0xEF, 0xBB, 0xBF, rest::binary>>),
-    do: {%{state | offset: 3}, rest}
-
-  defp strip_bom(state, raw), do: {state, raw}
 
   defp accept(state, :text, ""), do: state
 
@@ -189,7 +263,23 @@ defmodule Formata.XML.Parser do
         emit(charge(misc(state)), {:processing_instruction, node})
 
       {:declaration, decl} when state.phase == :start ->
-        emit(%{state | phase: :prolog}, {:declaration, decl})
+        case Encoding.resolve(state.encoding, decl.encoding) do
+          :mismatch ->
+            {at, _} = :binary.match(raw, if(decl.encoding, do: "encoding", else: "?>"))
+
+            fail_at(
+              state,
+              raw,
+              at,
+              :unsupported_encoding,
+              "XML declaration conflicts with the input encoding or BOM",
+              %{declared: decl.encoding}
+            )
+
+          enc ->
+            normalized = if decl.encoding, do: %{decl | encoding: "UTF-8"}, else: decl
+            emit(%{state | phase: :prolog, encoding: enc}, {:declaration, normalized})
+        end
 
       {:declaration, _} ->
         fail(state, :syntax, "XML declaration must be first")
@@ -274,13 +364,9 @@ defmodule Formata.XML.Parser do
   defp validate(state, raw) do
     case position(raw, state.line, state.column) do
       {:error, rest, line, col} ->
-        at = %{
-          state
-          | offset: state.offset + byte_size(raw) - byte_size(rest),
-            line: line,
-            column: col
-        }
-
+        prefix = binary_part(raw, 0, byte_size(raw) - byte_size(rest))
+        offset = state.offset + Encoding.source_size(state.encoding, prefix)
+        at = %{state | offset: offset, line: line, column: col}
         fail(at, :invalid_character, "invalid UTF-8 or XML 1.0 character")
 
       pos ->
@@ -302,10 +388,16 @@ defmodule Formata.XML.Parser do
   defp position(raw, line, col), do: {:error, raw, line, col}
 
   defp fail_at(state, raw, offset, code, message, details \\ %{}) do
-    {line, col} = validate(state, binary_part(raw, 0, offset))
+    prefix = binary_part(raw, 0, offset)
+    {line, col} = validate(state, prefix)
 
     fail(
-      %{state | offset: state.offset + offset, line: line, column: col},
+      %{
+        state
+        | offset: state.offset + Encoding.source_size(state.encoding, prefix),
+          line: line,
+          column: col
+      },
       code,
       message,
       details

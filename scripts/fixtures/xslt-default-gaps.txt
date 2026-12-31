@@ -58,7 +58,6 @@ namespace/namespace48 transform:invalid_name
 namespace/namespace60 transform:unbound_prefix
 namespace/namespace73 transform:unbound_prefix
 namespace/namespace79 transform:unbound_prefix
-numberformat/numberformat06 serialization
 numberformat/numberformat07 transform:invalid_number_format
 numberformat/numberformat25 transform:invalid_decimal_format
 numbering/numbering14 serialization
@@ -77,13 +76,11 @@ output/output112 transform:late_attribute
 output/output16 serialization
 output/output17 serialization
 output/output18 serialization
-output/output19 serialization
 output/output20 unsupported:unsupported_feature
 output/output21 unsupported:unsupported_feature
 output/output22 unsupported:unsupported_feature
 output/output23 unsupported:unsupported_feature
 output/output27 serialization
-output/output28 serialization
 output/output34 serialization
 output/output35 serialization
 output/output36 serialization
@@ -109,7 +106,6 @@ output/output73 unsupported:unsupported_feature
 output/output74 unsupported:unsupported_feature
 output/output75 unsupported:unsupported_feature
 output/output77 unsupported:unsupported_feature
-output/output80 parse:invalid_character
 output/output89 transform:invalid_result
 output/output90 transform:invalid_result
 processorinfo/processorinfo03 different
@@ -124,4 +120,3 @@ sort/sort27 different
 string/string130 unsupported:doctype
 variable/variable20 transform:invalid_stylesheet
 variable/variable56 transform:invalid_stylesheet
-variable/variable67 serialization

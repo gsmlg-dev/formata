@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.23.0"}
+    {:formata, "~> 0.24.0"}
   ]
 end
 ```
@@ -225,7 +225,7 @@ limits; ordinary `Schema.check/3` does not perform an eager reference audit.
 ### XML Schema
 
 Compile an XSD 1.0 schema and validate XML directly. Both the
-schema and the instance can be UTF-8 binaries, `%Formata.XML.Document{}`
+schema and the instance can be XML binaries, `%Formata.XML.Document{}`
 values, or standalone `%Formata.XML.Element{}` values.
 
 ```elixir
@@ -474,11 +474,18 @@ their portable domain and options.
 See [XML APIs and resource limits](docs/xml-stability.md) for entry points,
 upgrade notes, benchmarks and reproducible fuzz tests.
 
-The native Elixir XML codec parses one UTF-8 XML 1.0 document into a
+The native Elixir XML codec parses one XML 1.0 document into a
 `Formata.XML.Document`. Each element has a resolved name, ordered attributes,
 local namespace declarations, and ordered children. The tree keeps repeated
 elements, mixed text, CDATA, comments, and processing instructions. Text and
 attribute values stay strings, including leading zeroes.
+
+Pass original XML bytes to the tree and streaming APIs, XSD or XSLT. UTF-8
+is the default. UTF-16 uses a byte order mark. BOM-less UTF-16LE and
+UTF-16BE require matching declarations, as do ISO-8859-1 and US-ASCII.
+Decoded strings and regular XML output use UTF-8. See
+[XML input encodings](docs/xml-stability.md#xml-input-encodings) for limits
+and error positions.
 
 ```elixir
 iex> xml = ~s(<feed xmlns="urn:items"><item id="007">a<b>b</b>c</item></feed>)
@@ -620,7 +627,7 @@ See the [XSLT guide](docs/xslt.md) for supported instructions and limits.
 
 ### Canonical XML
 
-`Formata.XML.canonicalize/2` accepts UTF-8 XML, a decoded document or a
+`Formata.XML.canonicalize/2` accepts XML bytes, a decoded document or a
 standalone element. The default is inclusive Canonical XML 1.0 without
 comments. Use `canonicalize_to_iodata/2` to avoid flattening the bytes.
 

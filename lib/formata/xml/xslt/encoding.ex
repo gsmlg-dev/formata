@@ -5,9 +5,8 @@ defmodule Formata.XML.XSLT.Encoding do
   # Normalize only the effective declaration after merging all imports.
   def normalize(%{"encoding" => value} = output, profile) do
     encoding =
-      case String.upcase(value, :ascii) do
+      case Formata.XML.Encoding.name(value) do
         name when name in ~w(UTF-8 UTF-16 ISO-8859-1 US-ASCII) -> name
-        "ASCII" -> "US-ASCII"
         _ when profile == :xalan -> "UTF-8"
         _ -> fail(:unsupported_feature, "unsupported XSLT output encoding", %{encoding: value})
       end

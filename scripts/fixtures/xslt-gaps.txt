@@ -40,7 +40,6 @@ output/output22 serialization
 output/output23 serialization
 output/output63 serialization
 output/output73 serialization
-output/output80 parse:invalid_character
 processorinfo/processorinfo03 different
 select/select73 unsupported:doctype
 string/string130 unsupported:doctype

@@ -32,7 +32,7 @@ defmodule XSLTConformance do
       for {path, data} <- files,
           @base <> key <- [List.to_string(path)],
           into: %{},
-          do: {key, utf8(key, data)}
+          do: {key, data}
 
     tests =
       for {"conf-gold/" <> path, expected} <- catalog,
@@ -127,24 +127,6 @@ defmodule XSLTConformance do
     IO.puts(:stderr, "5/5 document-related error cases rejected as expected")
   end
 
-  # Convert the archive's single-byte XML input fixtures to the UTF-8
-  # contract of the XML parser. Expected output bytes are never rewritten.
-  defp utf8("conf/" <> _, bytes) do
-    declaration = ~r/\A<\?xml\s+[^?]*encoding\s*=\s*["']iso-8859-1["']/i
-
-    if Regex.match?(declaration, bytes) do
-      converted = :unicode.characters_to_binary(bytes, :latin1, :utf8)
-
-      Regex.replace(declaration, converted, fn prefix ->
-        Regex.replace(~r/iso-8859-1/i, prefix, "UTF-8")
-      end)
-    else
-      bytes
-    end
-  end
-
-  defp utf8(_, bytes), do: bytes
-
   # Both resolvers can see only fixtures in their own input suite. URI
   # lookup is an exact map fetch, never a filesystem or network request.
   defp transform(catalog, suite, name, options) do
@@ -203,8 +185,24 @@ defmodule XSLTConformance do
       reraise RuntimeError, [message: "#{name}: #{Exception.message(error)}"], __STACKTRACE__
   end
 
+  # Parsing normalizes declarations to UTF-8. Check the original wire
+  # encoding before comparing trees, so even an ASCII-only result cannot
+  # silently lose its requested Latin-1 or US-ASCII encoding.
+  defp wire_encoding(<<0xFF, 0xFE, _::binary>>), do: :utf16le
+  defp wire_encoding(<<0xFE, 0xFF, _::binary>>), do: :utf16be
+  defp wire_encoding(<<0, ?<, _::binary>>), do: :utf16be_no_bom
+  defp wire_encoding(<<?<, 0, _::binary>>), do: :utf16le_no_bom
+
+  defp wire_encoding(bytes) do
+    case Regex.run(~r/\A<\?xml\s+[^?]*\sencoding\s*=\s*["']([^"']+)["']/, bytes) do
+      [_, name] -> String.upcase(name, :ascii)
+      nil -> "UTF-8"
+    end
+  end
+
   defp compare_xml(expected, result, method) do
-    with {:ok, a} <- XML.decode(expected),
+    with true <- wire_encoding(expected) == wire_encoding(result),
+         {:ok, a} <- XML.decode(expected),
          {:ok, b} <- XML.decode(result) do
       cond do
         !method and is_nil(b.root.name.uri) and

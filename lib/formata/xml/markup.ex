@@ -1,7 +1,7 @@
 defmodule Formata.XML.Markup do
   @moduledoc false
 
-  alias Formata.XML.{Declaration, ProcessingInstruction, References, Syntax}
+  alias Formata.XML.{Declaration, Encoding, ProcessingInstruction, References, Syntax}
 
   @type token ::
           {:start, binary, [{binary, binary}], boolean}
@@ -138,8 +138,8 @@ defmodule Formata.XML.Markup do
             declaration(tail, :encoding, decl)
 
           {:encoding, "encoding"} ->
-            check_encoding(value, pos)
-            declaration(tail, :standalone, %{decl | encoding: "UTF-8"})
+            encoding = check_encoding(value, pos)
+            declaration(tail, :standalone, %{decl | encoding: encoding})
 
           {optional, "standalone"} when optional in [:encoding, :standalone] ->
             if value not in ["yes", "no"], do: syntax(pos, "standalone must be yes or no")
@@ -168,8 +168,7 @@ defmodule Formata.XML.Markup do
   defp check_encoding(<<c, tail::binary>> = value, pos) when c in ?A..?Z or c in ?a..?z do
     if not encoding_tail?(tail), do: syntax(pos, "invalid XML encoding name")
 
-    if byte_size(value) != 5 or String.upcase(value, :ascii) != "UTF-8",
-      do: fail(pos, :unsupported_encoding, "only UTF-8 XML is supported")
+    Encoding.name(value) || fail(pos, :unsupported_encoding, "unsupported XML encoding")
   end
 
   defp check_encoding(_, pos), do: syntax(pos, "invalid XML encoding name")

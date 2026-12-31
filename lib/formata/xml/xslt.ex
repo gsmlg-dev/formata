@@ -2,9 +2,10 @@ defmodule Formata.XML.XSLT do
   @moduledoc """
   Compile and run a subset of XSLT 1.0 with XML, HTML and text output.
 
-  The source and stylesheet can be UTF-8 binaries, XML documents or standalone
-  elements. A compiled stylesheet can be reused across documents. Its XPath
-  expressions bind prefixes at the point of use in the stylesheet.
+  The source and stylesheet can be binaries in any input encoding supported
+  by `Formata.XML`, XML documents or standalone elements. Reuse a compiled
+  stylesheet across documents. Its XPath expressions bind prefixes at the
+  point of use in the stylesheet.
 
       iex> sheet = \"""
       ...> <xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
