@@ -8,7 +8,7 @@ defmodule Formata.XML.XSLT.Expression do
     if byte_size(text) > 16_384,
       do: XSLT.fail(:limit_exceeded, "XSLT expression exceeds 16,384 bytes")
 
-    case Parser.parse(text, context.scope, 64, :xslt) do
+    case Parser.parse(text, context.scope, 64, :xslt, context.origin) do
       {:ok, expression} ->
         check_variables(expression, context)
         expression

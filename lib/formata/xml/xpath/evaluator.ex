@@ -102,6 +102,9 @@ defmodule Formata.XML.XPath.Evaluator do
   def eval(ast, context, budget), do: run(ast, context, Budget.charge(budget))
 
   # XSLT passes these callbacks only for its own expression dialect.
+  defp run({:document, origin, args}, context, budget),
+    do: context.load_document.(origin, args, context, budget)
+
   defp run({:key, scope, args}, context, budget),
     do: context.lookup_key.(scope, args, context, budget)
 
@@ -144,7 +147,7 @@ defmodule Formata.XML.XPath.Evaluator do
   defp run({:path, base, steps}, context, budget) do
     {ids, budget} =
       case base do
-        :root -> {[0], budget}
+        :root -> {[Index.root(context.id)], budget}
         :context -> {[context.id], budget}
         expr -> eval(expr, context, budget)
       end
@@ -230,8 +233,10 @@ defmodule Formata.XML.XPath.Evaluator do
         if id < stop do
           {acc, stop, Budget.charge(budget)}
         else
-          {matches, budget} = Index.select(ctx.index, id, :descendant, test, budget)
-          {Enum.reverse(matches, acc), Index.subtree_end(ctx.index, id), budget}
+          {matches, budget} =
+            Index.select(Index.current(ctx, budget), id, :descendant, test, budget)
+
+          {Enum.reverse(matches, acc), Index.subtree_end(Index.current(ctx, budget), id), budget}
         end
       end)
 
@@ -251,7 +256,7 @@ defmodule Formata.XML.XPath.Evaluator do
 
   defp step(ctx, id, axis, test, predicates, budget) do
     take = if match?([1.0 | _], predicates), do: :first, else: :all
-    {matches, budget} = Index.select(ctx.index, id, axis, test, budget, take)
+    {matches, budget} = Index.select(Index.current(ctx, budget), id, axis, test, budget, take)
     filter(matches, predicates, ctx, budget)
   end
 
@@ -304,7 +309,10 @@ defmodule Formata.XML.XPath.Evaluator do
   defp boolean(value), do: Values.boolean(value)
 
   defp scalar([], _, budget), do: {"", budget}
-  defp scalar([id | _], context, budget), do: Index.string(context.index, id, budget)
+
+  defp scalar([id | _], context, budget),
+    do: Index.string(Index.current(context, budget), id, budget)
+
   defp scalar(value, _, budget), do: {value, budget}
 
   defp number(value, context, budget) do
@@ -331,14 +339,14 @@ defmodule Formata.XML.XPath.Evaluator do
 
         {set, budget} =
           Enum.reduce(short, {MapSet.new(), budget}, fn id, {acc, budget} ->
-            {s, budget} = Index.string(context.index, id, budget)
+            {s, budget} = Index.string(Index.current(context, budget), id, budget)
             {MapSet.put(acc, s), budget}
           end)
 
         any_string(long, context, budget, &MapSet.member?(set, &1))
 
       "!=" ->
-        {s, budget} = Index.string(context.index, hd(a), budget)
+        {s, budget} = Index.string(Index.current(context, budget), hd(a), budget)
 
         case any_string(b, context, budget, &(&1 != s)) do
           {true, _} = found -> found
@@ -370,7 +378,7 @@ defmodule Formata.XML.XPath.Evaluator do
 
   defp any_string(ids, context, budget, test) do
     Enum.reduce_while(ids, {false, budget}, fn id, {_, budget} ->
-      {string, budget} = Index.string(context.index, id, budget)
+      {string, budget} = Index.string(Index.current(context, budget), id, budget)
       if test.(string), do: {:halt, {true, budget}}, else: {:cont, {false, budget}}
     end)
   end
@@ -378,14 +386,16 @@ defmodule Formata.XML.XPath.Evaluator do
   defp call("id", [arg], context, budget) do
     {value, budget} = eval(arg, context, budget)
 
+    ids = if is_map_key(budget, :index), do: Index.ids(budget.index, context.id), else: budget.ids
+
     {set, budget} =
       if is_list(value) do
         Enum.reduce(value, {MapSet.new(), budget}, fn id, {set, budget} ->
-          {text, budget} = Index.string(context.index, id, budget)
-          collect_ids(text, set, budget)
+          {text, budget} = Index.string(Index.current(context, budget), id, budget)
+          collect_ids(text, ids, set, budget)
         end)
       else
-        collect_ids(Values.string(value), MapSet.new(), budget)
+        collect_ids(Values.string(value), ids, MapSet.new(), budget)
       end
 
     ordered(MapSet.to_list(set), budget)
@@ -435,7 +445,7 @@ defmodule Formata.XML.XPath.Evaluator do
     result =
       case nodes(ids) do
         [] -> ""
-        [id | _] -> node_name(Index.node_at(context.index, id), name)
+        [id | _] -> node_name(Index.node_at(Index.current(context, budget), id), name)
       end
 
     budget = Budget.string(budget, result)
@@ -453,7 +463,7 @@ defmodule Formata.XML.XPath.Evaluator do
   defp call("lang", [arg], context, budget) do
     {value, budget} = eval(arg, context, budget)
     {value, budget} = scalar(value, context, budget)
-    {lang, budget} = Index.language(context.index, context.id, budget)
+    {lang, budget} = Index.language(Index.current(context, budget), context.id, budget)
     test = String.downcase(Values.string(value), :ascii)
 
     result =
@@ -469,7 +479,7 @@ defmodule Formata.XML.XPath.Evaluator do
 
   defp call(name, [], context, budget)
        when name in ["string", "number", "normalize-space", "string-length"] do
-    {text, budget} = Index.string(context.index, context.id, budget)
+    {text, budget} = Index.string(Index.current(context, budget), context.id, budget)
     {Values.call(name, [text], budget.max_string_bytes), budget}
   end
 
@@ -488,12 +498,12 @@ defmodule Formata.XML.XPath.Evaluator do
   end
 
   # Scan XML whitespace without building a list of potentially millions of tokens.
-  defp collect_ids("", set, budget), do: {set, budget}
+  defp collect_ids("", _, set, budget), do: {set, budget}
 
-  defp collect_ids(<<c, rest::binary>>, set, budget) when c in [9, 10, 13, 32],
-    do: collect_ids(rest, set, budget)
+  defp collect_ids(<<c, rest::binary>>, ids, set, budget) when c in [9, 10, 13, 32],
+    do: collect_ids(rest, ids, set, budget)
 
-  defp collect_ids(input, set, budget) do
+  defp collect_ids(input, ids, set, budget) do
     {key, rest} =
       case :binary.match(input, [" ", "\t", "\n", "\r"]) do
         {n, 1} ->
@@ -507,12 +517,12 @@ defmodule Formata.XML.XPath.Evaluator do
     budget = Budget.charge(budget)
 
     set =
-      case Map.fetch(budget.ids, key) do
+      case Map.fetch(ids, key) do
         {:ok, id} -> MapSet.put(set, id)
         :error -> set
       end
 
-    collect_ids(rest, set, budget)
+    collect_ids(rest, ids, set, budget)
   end
 
   defp node_name(%Namespace{prefix: p}, kind) when kind != "namespace-uri", do: p

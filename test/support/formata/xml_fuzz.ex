@@ -55,13 +55,17 @@ defmodule Formata.XMLFuzz do
 
   def run(seed, cases) when is_integer(seed) and cases > 0 do
     {:ok, stylesheet} = XSLT.compile(@sheet)
+
+    {:ok, external} =
+      XSLT.compile(String.replace(@sheet, ~s|select="r/i"|, ~s|select="document('copy')/r/i"|))
+
     {:ok, schema} = Schema.xml_schema(@xsd)
 
     for i <- 1..cases do
       :rand.seed(:exsss, {seed, i, 19})
 
       try do
-        exercise(stylesheet, schema)
+        exercise(stylesheet, external, schema)
       rescue
         e ->
           reraise RuntimeError,
@@ -73,7 +77,7 @@ defmodule Formata.XMLFuzz do
     :ok
   end
 
-  defp exercise(stylesheet, schema) do
+  defp exercise(stylesheet, external, schema) do
     n = :rand.uniform(8)
     children = for id <- 1..n, into: "", do: ~s(<i id="#{id}">#{Enum.random(@values)}</i>)
     source = "<r>" <> children <> "</r>"
@@ -87,6 +91,13 @@ defmodule Formata.XMLFuzz do
     :ok = Formata.validate(source, check)
 
     {:ok, output} = XML.transform(doc, stylesheet)
+    # Drive the same template, key lookup and numbering over a different
+    # tree. Conflicting keys in the principal input must stay invisible.
+    {:ok, ^output} =
+      XML.transform("<r><i id='1'>other</i></r>", external,
+        document_resolver: fn %{uri: "copy"} -> {:ok, source} end
+      )
+
     {:ok, result} = XML.decode(output)
     {:ok, count} = XML.xpath(result, "count(/out/item)")
     true = count == n

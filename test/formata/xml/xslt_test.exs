@@ -221,7 +221,7 @@ defmodule Formata.XML.XSLTTest do
           sheet(~s(<xsl:template match="q:not-bound"/>)),
           sheet(~s(<xsl:variable name="a" select="$a"/>)),
           entry(~s(<xsl:value-of select="$unknown"/>)),
-          entry(~S|<xsl:value-of select="document('https://invalid.example/')"/>|),
+          entry(~S|<xsl:value-of select="document()"/>|),
           entry(~s(<xsl:text disable-output-escaping="yes">&lt;raw/&gt;</xsl:text>)),
           entry(~s(<xsl:call-template name="missing"/>)),
           entry(~s(<xsl:if test="1"><xsl:variable name="x"/></xsl:if><r a="{$x}"/>)),

@@ -52,6 +52,7 @@ defmodule XSLTConformance do
     )
 
     check_decimal_errors(catalog)
+    check_document_errors(catalog)
     if opts[:list], do: Enum.each(gaps, &IO.puts/1)
     baseline = File.read!(@baseline) |> String.split("\n", trim: true)
 
@@ -91,6 +92,25 @@ defmodule XSLTConformance do
     IO.puts(:stderr, "30/30 decimal-format error cases rejected as expected")
   end
 
+  defp check_document_errors(catalog) do
+    cases = [
+      {"mdocserr/mdocserr01", :resolution_failed},
+      {"mdocserr/mdocserr02", :invalid_arity},
+      {"mdocserr/mdocserr03", :invalid_arity},
+      {"mdocserr/mdocserr04", :invalid_stylesheet},
+      {"matcherr/matcherr06", :invalid_pattern}
+    ]
+
+    for {name, code} <- cases do
+      case transform(catalog, "conferr/", name) do
+        {:error, [%{code: ^code}]} -> :ok
+        other -> raise "#{name}: expected #{code}, got #{inspect(other, limit: 5)}"
+      end
+    end
+
+    IO.puts(:stderr, "5/5 document-related error cases rejected as expected")
+  end
+
   # Convert the archive's single-byte XML input fixtures to the UTF-8
   # contract of the XML parser. Expected output bytes are never rewritten.
   defp utf8("conf/" <> _, bytes) do
@@ -109,23 +129,39 @@ defmodule XSLTConformance do
 
   defp utf8(_, bytes), do: bytes
 
-  defp check(name, expected, catalog) do
-    base = "conf/" <> name
+  # Both resolvers can see only fixtures in their own input suite. URI
+  # lookup is an exact map fetch, never a filesystem or network request.
+  defp transform(catalog, suite, name) do
+    base = suite <> name
+    sheet = base <> ".xsl"
+    source = base <> ".xml"
 
     resolver = fn %{uri: uri} ->
-      case String.starts_with?(uri, "conf/") && Map.fetch(catalog, uri) do
+      case String.starts_with?(uri, suite) && Map.fetch(catalog, uri) do
         {:ok, data} -> {:ok, data}
         _ -> {:error, :missing}
       end
     end
 
     with {:ok, p} <-
-           XSLT.compile(catalog[base <> ".xsl"], resolver: resolver, base_uri: base <> ".xsl"),
-         {:ok, result} <- XSLT.transform(catalog[base <> ".xml"], p) do
+           XSLT.compile(Map.fetch!(catalog, sheet), resolver: resolver, base_uri: sheet),
+         {:ok, result} <-
+           XSLT.transform(Map.fetch!(catalog, source), p,
+             source_uri: source,
+             document_resolver: resolver,
+             max_external_documents: 16,
+             max_external_bytes: 1_048_576
+           ) do
+      {:ok, result, p.program.output["method"]}
+    end
+  end
+
+  defp check(name, expected, catalog) do
+    with {:ok, result, method} <- transform(catalog, "conf/", name) do
       cond do
         expected == result -> :pass
-        p.program.output["method"] in ["text", "html"] -> :serialization
-        true -> compare_xml(expected, result, p.program.output["method"])
+        method in ["text", "html"] -> :serialization
+        true -> compare_xml(expected, result, method)
       end
     else
       {:error, [e | _]} -> "#{e.kind}:#{e.code}"

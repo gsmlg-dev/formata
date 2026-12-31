@@ -51,8 +51,14 @@ defmodule Formata.XML.XPath.Parser do
   @spec parse(binary, map, non_neg_integer) :: {:ok, term} | {:error, [Error.t(), ...]}
   def parse(source, namespaces, max_depth), do: parse(source, namespaces, max_depth, :xpath)
 
-  def parse(source, namespaces, max_depth, dialect) do
-    state = %{dialect: dialect, namespaces: namespaces, depth: 0, max_depth: max_depth}
+  def parse(source, namespaces, max_depth, dialect, origin \\ nil) do
+    state = %{
+      dialect: dialect,
+      origin: origin,
+      namespaces: namespaces,
+      depth: 0,
+      max_depth: max_depth
+    }
 
     case Lexer.tokens(source) do
       {:ok, tokens} ->
@@ -160,6 +166,9 @@ defmodule Formata.XML.XPath.Parser do
 
     expr =
       case name do
+        "document" ->
+          {:document, state.origin, args}
+
         "key" ->
           {:key, state.namespaces, args}
 

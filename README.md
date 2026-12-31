@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.21.0"}
+    {:formata, "~> 0.22.0"}
   ]
 end
 ```
@@ -608,8 +608,10 @@ can also select HTML automatically.
 Imports and includes require a caller-supplied resolver at compile time.
 Stylesheets support keys, numbering, decimal formats, attribute sets and
 namespace aliases. Use `on_message:` to receive `xsl:message` events and
-`xsl:fallback` for unavailable extensions. External document access through
-`document()` and extension execution remain disabled.
+`xsl:fallback` for unavailable extensions. Use `document()` to join XML
+documents with per-document `key()` and `id()` lookups. Supply
+`:document_resolver` at runtime to fetch additional data from a catalog.
+Formata performs no implicit file or network access. Extensions remain disabled.
 See the [XSLT guide](docs/xslt.md) for supported instructions and limits.
 
 ### Canonical XML

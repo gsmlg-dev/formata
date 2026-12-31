@@ -37,11 +37,11 @@ defmodule Formata.XML.XSLT.FunctionsTest do
   end
 
   test "availability distinguishes functions, instructions and declarations" do
-    for name <- ~w(current key generate-id format-number translate concat id) ++ @names do
+    for name <- ~w(current key document generate-id format-number translate concat id) ++ @names do
       assert {:ok, "true"} = XSLT.transform("<r/>", sheet("function-available('#{name}')"))
     end
 
-    for name <- ~w(ext:id xsl:current document nonexistent text) do
+    for name <- ~w(ext:id xsl:current nonexistent text) do
       assert {:ok, "false"} = XSLT.transform("<r/>", sheet("function-available('#{name}')"))
     end
 

@@ -3,10 +3,26 @@ defmodule Formata.XML.XSLT.Keys do
   alias Formata.XML.XPath.{Budget, Evaluator, Index, Values}
   alias Formata.XML.XSLT.{Expression, Result}
 
-  def build(declarations, ctx, state) do
-    state = Map.merge(state, %{keys: %{}, key_entries: 0, key_bytes: 0})
+  def init(state) do
+    Map.merge(state, %{keys: %{}, key_entries: 0, key_bytes: 0, indexed_keys: MapSet.new()})
+  end
 
-    Enum.reduce(declarations, state, fn {name, patterns, use_expr}, state ->
+  # Each document owns a key table. Loading an XML resource in a key use
+  # expression must not recursively build that resource's keys.
+  defp ensure_index(ctx, state) do
+    root = Index.root(ctx.id)
+
+    if MapSet.member?(state.indexed_keys, root) do
+      state
+    else
+      ctx = %{Map.delete(ctx, :current) | id: root, position: 1, size: 1}
+      state = build(ctx, state)
+      %{state | indexed_keys: MapSet.put(state.indexed_keys, root)}
+    end
+  end
+
+  defp build(ctx, state) do
+    Enum.reduce(state.program.keys, state, fn {name, patterns, use_expr}, state ->
       Enum.reduce(patterns, state, fn {query, _}, state ->
         {ids, state} = Evaluator.eval(query, ctx, state)
 
@@ -14,7 +30,7 @@ defmodule Formata.XML.XSLT.Keys do
           {value, state} = Evaluator.eval(use_expr, %{ctx | id: id}, state)
 
           reduce_strings(value, ctx, state, fn text, state ->
-            insert(Budget.charge(state), {name, text}, id)
+            insert(Budget.charge(state), {ctx.id, name, text}, id)
           end)
         end)
       end)
@@ -23,7 +39,7 @@ defmodule Formata.XML.XSLT.Keys do
 
   # A value shared by many nodes occupies one key and several associations.
   # Overlapping match patterns can encounter the same association twice.
-  defp insert(state, {_, text} = key, id) do
+  defp insert(state, {_, _, text} = key, id) do
     existing = Map.get(state.keys, key)
 
     if existing && MapSet.member?(existing, id) do
@@ -42,10 +58,12 @@ defmodule Formata.XML.XSLT.Keys do
     {raw, state} = Evaluator.eval({:call, "string", [key]}, ctx, state)
     name = Expression.key(raw, scope)
     {value, state} = Evaluator.eval(expr, ctx, state)
+    state = ensure_index(ctx, state)
+    root = Index.root(ctx.id)
 
     state =
       reduce_strings(value, ctx, Map.put(state, :hits, MapSet.new()), fn text, state ->
-        case Map.fetch(state.keys, {name, text}) do
+        case Map.fetch(state.keys, {root, name, text}) do
           :error ->
             Budget.charge(state)
 
@@ -61,7 +79,7 @@ defmodule Formata.XML.XSLT.Keys do
 
   defp reduce_strings(ids, ctx, state, fun) when is_list(ids) do
     Enum.reduce(ids, state, fn id, s ->
-      {str, s} = Index.string(ctx.index, id, s)
+      {str, s} = Index.string(Index.current(ctx, s), id, s)
       fun.(str, s)
     end)
   end

@@ -33,10 +33,12 @@ items while collecting results that must come from a complete document.
 Use unique keyword options. Duplicate XML and token limits now produce
 `:invalid_option`. Merge defaults and overrides with `Keyword.merge/2`
 before calling Formata. Resolver callbacks are application code. XSLT
-now reports exceptions and throws from resolvers as `:resolution_failed`,
-retaining only the exception type or `:throw`. An explicit
-`{:error, reason}` preserves the supplied reason. Process exits still
-propagate. Neither XSLT nor XSD loads referenced resources implicitly.
+reports resolver exceptions, throws and explicit callback exits as
+`:resolution_failed`, retaining only the exception type, `:throw` or `:exit`.
+An explicit `{:error, reason}` preserves the supplied reason. Neither XSLT
+nor XSD loads referenced resources implicitly. Stylesheet imports and includes
+use `:resolver` at compile time. Supply `:document_resolver` separately on
+each transformation to allow runtime data lookups.
 
 | Area | Default budget | Unit or scope |
 | --- | --- | --- |
@@ -44,14 +46,15 @@ propagate. Neither XSLT nor XSD loads referenced resources implicitly.
 | Elements | `max_depth: 128`, `max_attributes: 256` | Root at zero, attributes include namespace declarations |
 | XPath | `max_nodes: 250_000`, `max_operations: 2_000_000` | Indexed occurrences and work per evaluation |
 | Streaming XPath | `max_token_bytes: 16_777_216`, `max_match_nodes: 100_000`, `max_match_bytes: 16_777_216` | One raw token or captured outer subtree |
-| XSLT | `max_documents: 64`, `max_index_nodes: 250_000`, `max_template_depth: 256` | Module graph, indexed source, nested dispatch |
+| XSLT | `max_documents: 64`, `max_index_nodes: 250_000`, `max_template_depth: 256` | Module graph, indexed occurrences across all documents, nested dispatch |
+| XSLT runtime documents | `max_external_documents: 64`, `max_external_bytes: 16_777_216` | Distinct documents retrieved through the runtime callback and their combined XML bytes |
 | XSLT key tables | `max_key_entries: 250_000`, `max_key_bytes: 16_777_216` | Unique associations and distinct value payload across all keys |
 | XSLT execution | `max_operations: 2_000_000`, `max_output_bytes: 16_777_216` | Shared XPath and instruction budget, final output bytes |
 | XSD | `max_documents: 64`, `max_components: 100_000`, `max_operations: 2_000_000` | Composition, schema components, instance validation |
 | Inference | `max_samples: 256`, `max_fields: 10_000` | Aggregate sample count and generated declarations |
 
-XSLT charges each distinct key name and string value once for the string's
-UTF-8 bytes, and one entry per associated source occurrence. Two nodes with
+Within each document, XSLT charges each distinct key name and string value
+once for the string's UTF-8 bytes, and one entry per associated source occurrence. Two nodes with
 the same key and value take two entries and share one payload. Separate
 key names count separately. Repeated declarations for the same association
 still consume computation but do not double charge storage. Optional

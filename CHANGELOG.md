@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-31
+
+### XSLT 1.0 multi-document transformations
+
+- Add `document()` for scalar and node-set references, explicit base nodes, original stylesheet modules and simple `xml:id` fragments. Resolve relative references against their declaring module or source node, including nested `xml:base`.
+- Supply `:document_resolver` and `:source_uri` per transformation. Compile-time `:resolver` remains separate. No files or network resources are opened implicitly. Explicit resolver exits now return a structured `:resolution_failed` error.
+- Reuse each resolved tree within a transformation. Preserve identity and document order across unions. Scope absolute paths, `id()`, `key()`, template dispatch and numbering to the current document. Build keys on first lookup in each tree.
+- Limit retrieved data with `:max_external_documents` and `:max_external_bytes`. Share the node index, operation and key budgets across all documents.
+- Match 1,560 of 1,690 pinned Xalan outputs, up from 1,524 with no lost matches. Check five document-related errors in addition to the 30 decimal-format errors.
+
 ## [0.21.0] - 2026-12-31
 
 ### XPath 1.0

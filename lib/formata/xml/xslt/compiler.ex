@@ -11,7 +11,6 @@ defmodule Formata.XML.XSLT.Compiler do
     Modules,
     NamespaceAlias,
     Number,
-    Stylesheet,
     XMLOutput
   }
 
@@ -19,7 +18,7 @@ defmodule Formata.XML.XSLT.Compiler do
 
   @bindings ["variable", "param"]
 
-  def compile(root, opts, read_source) do
+  def compile(doc, opts, read_source) do
     ctx = %{
       scope: %{},
       globals: MapSet.new(),
@@ -27,11 +26,7 @@ defmodule Formata.XML.XSLT.Compiler do
       named: MapSet.new()
     }
 
-    groups =
-      Modules.expand(Stylesheet.read(root), opts, fn input, remaining ->
-        {root, size} = read_source.(input, remaining)
-        {Stylesheet.read(root), size}
-      end)
+    {groups, base_uri, documents} = Modules.expand(doc, opts, read_source)
 
     {named, globals} =
       Enum.reduce(groups, {MapSet.new(), MapSet.new()}, fn {_, _, nodes}, {names, vars} ->
@@ -54,6 +49,8 @@ defmodule Formata.XML.XSLT.Compiler do
 
     base = %{
       namespace_nodes: false,
+      base_uri: base_uri,
+      documents: false,
       templates: %{},
       patterns: [],
       globals: %{},
@@ -80,11 +77,12 @@ defmodule Formata.XML.XSLT.Compiler do
 
     %{
       program
-      | namespace_nodes:
-          program.namespace_nodes or
-            needs_namespaces?(program.keys) or
-            Enum.any?(program.globals, fn {_, value} -> needs_namespaces?(value) end) or
-            Enum.any?(program.attribute_sets, fn {_, value} -> needs_namespaces?(value) end),
+      | namespace_nodes: program.namespace_nodes or declarations_need?(program, :namespace),
+        documents:
+          if(program.documents or declarations_need?(program, :document),
+            do: documents,
+            else: %{}
+          ),
         globals: order(program.globals),
         patterns: Enum.sort_by(program.patterns, &elem(&1, 0), :desc)
     }
@@ -108,6 +106,7 @@ defmodule Formata.XML.XSLT.Compiler do
     ctx =
       Map.merge(ctx, %{
         scope: node.scope,
+        origin: node.origin,
         globals: MapSet.new(),
         locals: MapSet.new(),
         defining_key: true
@@ -196,35 +195,46 @@ defmodule Formata.XML.XSLT.Compiler do
 
     patterns =
       if match do
-        for {path, default} <- Expression.patterns(match, %{ctx | scope: node.scope}),
+        for {path, default} <- Expression.patterns(match, at_node(ctx, node)),
             do: {{ctx.rank, priority || default}, mode, path, {ctx.first, template}}
       else
         []
       end
 
     # Inspect the template once, even for a pattern with many union branches.
-    namespace_nodes =
-      p.namespace_nodes or needs_namespaces?(template) or
-        Enum.any?(patterns, fn {_, _, query, _} -> needs_namespaces?(query) end)
-
     %{
       p
       | templates: templates,
         patterns: patterns ++ p.patterns,
-        namespace_nodes: namespace_nodes
+        namespace_nodes: p.namespace_nodes or template_needs?(template, patterns, :namespace),
+        documents: p.documents or template_needs?(template, patterns, :document)
     }
   end
 
   defp top_level(node, _, _), do: unsupported("unsupported top-level declaration #{node.tag}")
 
+  # Only keep original stylesheet trees for programs that can use document().
   # Namespace nodes are observable via the namespace axis and copies.
-  # Prefix resolution itself only needs expanded names. Compiled expression
-  # and instruction children live in lists and tuples, never scope maps.
-  defp needs_namespaces?({:namespace, _, _}), do: true
-  defp needs_namespaces?({op, _}) when op in [:copy, :copy_of], do: true
-  defp needs_namespaces?(node) when is_tuple(node), do: needs_namespaces?(Tuple.to_list(node))
-  defp needs_namespaces?(nodes) when is_list(nodes), do: Enum.any?(nodes, &needs_namespaces?/1)
-  defp needs_namespaces?(_), do: false
+  # Compiled children live in lists and tuples, never scope maps.
+  defp declarations_need?(program, feature) do
+    needs?(program.keys, feature) or
+      Enum.any?(program.globals, fn {_, value} -> needs?(value, feature) end) or
+      Enum.any?(program.attribute_sets, fn {_, value} -> needs?(value, feature) end)
+  end
+
+  defp template_needs?(template, patterns, feature) do
+    needs?(template, feature) or
+      Enum.any?(patterns, fn {_, _, query, _} -> needs?(query, feature) end)
+  end
+
+  defp needs?({:document, _, _}, :document), do: true
+  defp needs?({:namespace, _, _}, :namespace), do: true
+  defp needs?({op, _}, :namespace) when op in [:copy, :copy_of], do: true
+  defp needs?(node, feature) when is_tuple(node), do: needs?(Tuple.to_list(node), feature)
+  defp needs?(nodes, feature) when is_list(nodes), do: Enum.any?(nodes, &needs?(&1, feature))
+  defp needs?(_, _), do: false
+
+  defp at_node(ctx, node), do: Map.merge(ctx, %{scope: node.scope, origin: node.origin})
 
   defp body(nodes, ctx) do
     {instructions, _} =
@@ -237,7 +247,7 @@ defmodule Formata.XML.XSLT.Compiler do
           {{:bind, name, value}, local(ctx, name)}
 
         node, ctx ->
-          {instruction(node, %{ctx | scope: node.scope}), ctx}
+          {instruction(node, at_node(ctx, node)), ctx}
       end)
 
     instructions
@@ -252,7 +262,7 @@ defmodule Formata.XML.XSLT.Compiler do
 
   defp binding(node, ctx) do
     allow(node, ~w(name select))
-    ctx = %{ctx | scope: node.scope}
+    ctx = at_node(ctx, node)
 
     value =
       cond do
@@ -414,7 +424,7 @@ defmodule Formata.XML.XSLT.Compiler do
       for n <- items do
         allow(n, ~w(select data-type order case-order lang))
         empty(n)
-        local = %{ctx | scope: n.scope}
+        local = at_node(ctx, n)
 
         options =
           for key <- ~w(data-type order case-order lang) do
@@ -513,7 +523,7 @@ defmodule Formata.XML.XSLT.Compiler do
 
   defp key(node, key), do: Expression.key(required(node, key), node.scope)
   defp optional_key(node, key), do: if(Map.has_key?(node.attrs, key), do: key(node, key))
-  defp expr(node, key, ctx), do: Expression.parse(required(node, key), %{ctx | scope: node.scope})
+  defp expr(node, key, ctx), do: Expression.parse(required(node, key), at_node(ctx, node))
   defp invalid(message), do: XSLT.fail(:invalid_stylesheet, message)
   defp unsupported(message), do: XSLT.fail(:unsupported_feature, message)
   defp split(value), do: String.split(value, [" ", "\r", "\n", "\t"], trim: true)

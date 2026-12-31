@@ -6,8 +6,8 @@ defmodule Formata.XML.XSLT.Runtime do
 
   alias Formata.XML.XSLT.{
     AttributeSets,
-    Compiler,
     DecimalFormat,
+    Documents,
     Expression,
     Functions,
     Keys,
@@ -33,7 +33,8 @@ defmodule Formata.XML.XSLT.Runtime do
       })
 
     state = if program.namespace_nodes, do: state, else: Map.put(state, :scope, nil)
-    doc = strip(doc, program.whitespace)
+    Documents.check_source(doc, program.documents, config.source_uri)
+    doc = Documents.strip(doc, program.whitespace)
     {index, 0, state} = Index.build(doc, state)
 
     ctx = %{
@@ -46,18 +47,20 @@ defmodule Formata.XML.XSLT.Runtime do
       depth: 0,
       current_rule: nil,
       lookup_key: &Keys.lookup/4,
+      load_document: &Documents.load/4,
       format_number: &DecimalFormat.format/4,
       xslt_function: &Functions.call/5,
       mode: nil
     }
 
-    state = Keys.build(program.keys, ctx, state)
+    state = Documents.init(index, state)
+    state = Keys.init(state)
     {dispatch, state} = rules(program.patterns, ctx, state)
     definitions = Map.new(program.globals, fn {key, tag, default} -> {key, {tag, default}} end)
 
     state =
       Map.merge(state, %{
-        rules: dispatch,
+        rules: %{0 => dispatch},
         globals: %{},
         pending_globals: definitions,
         evaluating: MapSet.new()
@@ -132,7 +135,22 @@ defmodule Formata.XML.XSLT.Runtime do
   end
 
   defp dispatch(ctx, params, state, low, high) do
-    entries = Map.get(state.rules, {ctx.mode, ctx.id}, [])
+    # Build the match table for an additional document on first dispatch.
+    # A query need not apply templates to every document it reads.
+    root = Index.root(ctx.id)
+
+    {table, state} =
+      case Map.fetch(state.rules, root) do
+        {:ok, table} ->
+          {table, state}
+
+        :error ->
+          start = %{Map.delete(ctx, :current) | id: root, position: 1, size: 1}
+          {table, state} = rules(state.program.patterns, start, state)
+          {table, %{state | rules: Map.put(state.rules, root, table)}}
+      end
+
+    entries = Map.get(table, {ctx.mode, ctx.id}, [])
     state = Budget.charge(state, length(entries))
 
     case Enum.find(Enum.reverse(entries), fn {_, rank, _} ->
@@ -144,9 +162,9 @@ defmodule Formata.XML.XSLT.Runtime do
       nil ->
         ctx = enter(%{ctx | current_rule: nil}, state)
 
-        case Index.node_at(ctx.index, ctx.id) do
+        case Index.node_at(Index.current(ctx, state), ctx.id) do
           node when is_struct(node, Document) or is_struct(node, Element) ->
-            {ids, state} = Index.select(ctx.index, ctx.id, :child, :node, state)
+            {ids, state} = Index.select(Index.current(ctx, state), ctx.id, :child, :node, state)
             each(ids, ctx, state, &dispatch(&1, %{}, &2))
 
           %Attribute{value: value} ->
@@ -461,16 +479,16 @@ defmodule Formata.XML.XSLT.Runtime do
     do: if(order == "ascending", do: x < y, else: x > y)
 
   defp copy(id, body, ctx, state) do
-    case Index.node_at(ctx.index, id) do
+    case Index.node_at(Index.current(ctx, state), id) do
       %Document{} ->
         copy_children(id, body, ctx, state)
 
       %Element{name: name, attributes: attrs, namespaces: declared} ->
-        {ids, state} = Index.select(ctx.index, id, :namespace, :node, state)
+        {ids, state} = Index.select(Index.current(ctx, state), id, :namespace, :node, state)
 
         ns =
           Enum.reduce(ids, %{}, fn n, ns ->
-            %{prefix: p, uri: uri} = Index.node_at(ctx.index, n)
+            %{prefix: p, uri: uri} = Index.node_at(Index.current(ctx, state), n)
             Map.put(ns, if(p == "", do: nil, else: p), uri)
           end)
 
@@ -501,7 +519,7 @@ defmodule Formata.XML.XSLT.Runtime do
   end
 
   defp copy_children(id, :deep, ctx, state) do
-    {ids, state} = Index.select(ctx.index, id, :child, :node, state)
+    {ids, state} = Index.select(Index.current(ctx, state), id, :child, :node, state)
     Enum.reduce(ids, state, &copy(&1, :deep, ctx, &2))
   end
 
@@ -517,37 +535,4 @@ defmodule Formata.XML.XSLT.Runtime do
   end
 
   defp copy_result(node, state), do: Result.emit(state, node)
-
-  defp strip(doc, []), do: doc
-
-  defp strip(doc, rules) do
-    rules = Map.new(Enum.reverse(rules))
-    %{doc | root: strip_element(doc.root, rules, false)}
-  end
-
-  defp strip_element(el, rules, preserve) do
-    preserve =
-      case Formata.XML.attribute(el, {"http://www.w3.org/XML/1998/namespace", "space"}) do
-        "preserve" -> true
-        "default" -> false
-        _ -> preserve
-      end
-
-    uri = el.name.uri
-
-    {_, strip?} =
-      Enum.map([{uri, el.name.local}, {uri, :any}, :any], &Map.get(rules, &1, {-1, false}))
-      |> Enum.max_by(&elem(&1, 0))
-
-    strip = not preserve and strip?
-
-    children =
-      Enum.flat_map(Compiler.coalesce(el.children), fn
-        %Element{} = child -> [strip_element(child, rules, preserve)]
-        text when is_binary(text) -> if strip and Compiler.whitespace?(text), do: [], else: [text]
-        node -> [node]
-      end)
-
-    %{el | children: children}
-  end
 end

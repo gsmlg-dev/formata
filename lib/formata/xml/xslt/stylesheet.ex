@@ -1,7 +1,7 @@
 defmodule Formata.XML.XSLT.Stylesheet do
   @moduledoc false
   alias Formata.XML
-  alias Formata.XML.{Element, Namespaces}
+  alias Formata.XML.{Element, Namespaces, Resource}
   alias Formata.XML.XSLT.Compiler
   import Formata.XML.XSLT, only: [fail: 2]
 
@@ -17,9 +17,10 @@ defmodule Formata.XML.XSLT.Stylesheet do
 
   # Every imported or included document starts with a fresh set of bindings,
   # extension designations and processing mode, even at the same import rank.
-  def read(root) do
+  def read(root, uri) do
     ctx = %{
       scope: Namespaces.initial(),
+      origin: {uri, uri},
       preserve: false,
       excluded: MapSet.new([@xsl, @xml]),
       extensions: MapSet.new(),
@@ -54,6 +55,7 @@ defmodule Formata.XML.XSLT.Stylesheet do
             tag: "template",
             attrs: %{"match" => "/"},
             scope: literal.scope,
+            origin: literal.origin,
             children: [literal],
             forward: false
           }
@@ -65,6 +67,26 @@ defmodule Formata.XML.XSLT.Stylesheet do
     scope = Map.merge(ctx.scope, el.namespaces)
     scope = if scope[nil] == "", do: Map.delete(scope, nil), else: scope
     tag = if el.name.uri == @xsl, do: el.name.local, else: :literal
+
+    # The module identifies document('') even where xml:base changes the
+    # base URI for relative references in an expression or directive.
+    {module, base} = ctx.origin
+
+    origin =
+      case XML.attribute(el, {@xml, "base"}) do
+        nil ->
+          ctx.origin
+
+        "" ->
+          ctx.origin
+
+        ref ->
+          # Braces on a literal result element denote an attribute value
+          # template. Its result cannot change an expression's static base.
+          if tag == :literal and String.contains?(ref, ["{", "}"]),
+            do: ctx.origin,
+            else: {module, Resource.resolve(base, ref)}
+      end
 
     preserve =
       case XML.attribute(el, {@xml, "space"}) do
@@ -92,6 +114,7 @@ defmodule Formata.XML.XSLT.Stylesheet do
     ctx = %{
       ctx
       | scope: scope,
+        origin: origin,
         preserve: preserve,
         excluded: excluded,
         extensions: extensions,
@@ -109,7 +132,7 @@ defmodule Formata.XML.XSLT.Stylesheet do
           for %Element{name: %{uri: @xsl, local: "fallback"}} = child <- el.children,
               do: read(child, ctx, :fallback)
 
-        %{tag: :unavailable, name: el.name, scope: scope, children: fallbacks}
+        %{tag: :unavailable, name: el.name, scope: scope, origin: origin, children: fallbacks}
 
       tag == :literal ->
         literal(el, ctx)
@@ -124,7 +147,14 @@ defmodule Formata.XML.XSLT.Stylesheet do
         children =
           if tag == "fallback" and level != :fallback, do: [], else: children(el, tag, ctx)
 
-        %{tag: tag, scope: scope, children: children, attrs: attrs, forward: forward}
+        %{
+          tag: tag,
+          scope: scope,
+          origin: origin,
+          children: children,
+          attrs: attrs,
+          forward: forward
+        }
     end
   end
 
@@ -164,6 +194,7 @@ defmodule Formata.XML.XSLT.Stylesheet do
     %{
       tag: :literal,
       scope: ctx.scope,
+      origin: ctx.origin,
       children: children(el, :literal, ctx),
       literal: literal,
       uses: XML.attribute(el, {@xsl, "use-attribute-sets"}),

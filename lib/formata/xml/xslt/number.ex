@@ -52,14 +52,16 @@ defmodule Formata.XML.XSLT.Number do
     format(list, Map.new(opts), state)
   end
 
-  # Compile a match pattern to a set of source occurrences once per
-  # transformation. These queries can only depend on the source document.
+  # The same count or from pattern matches a different set of occurrences
+  # in each document visited during the transformation.
   defp matches(nil, state, _), do: {nil, state}
 
   defp matches(patterns, state, ctx) do
     cache = Map.get(state, :number_patterns, %{})
 
-    case Map.fetch(cache, patterns) do
+    key = {Index.root(ctx.id), patterns}
+
+    case Map.fetch(cache, key) do
       {:ok, ids} ->
         {ids, state}
 
@@ -70,7 +72,7 @@ defmodule Formata.XML.XSLT.Number do
             {Enum.into(found, ids), Budget.charge(state, length(found))}
           end)
 
-        {ids, Map.put(state, :number_patterns, Map.put(cache, patterns, ids))}
+        {ids, Map.put(state, :number_patterns, Map.put(cache, key, ids))}
     end
   end
 
@@ -82,15 +84,16 @@ defmodule Formata.XML.XSLT.Number do
   defp kind(%Document{}), do: :root
   defp kind(text) when is_binary(text), do: :text
 
-  defp positions(level, pattern, origin, %{index: index, id: id} = ctx, state) do
+  defp positions(level, pattern, origin, %{id: id} = ctx, state) do
     {count, state} = matches(pattern, state, ctx)
     {boundary, state} = matches(origin, state, ctx)
+    index = Index.current(ctx, state)
     k = if is_nil(count), do: kind(Index.node_at(index, id))
     test = if count, do: &MapSet.member?(count, &1), else: &(kind(Index.node_at(index, &1)) == k)
     stop = if boundary, do: &MapSet.member?(boundary, &1), else: fn _ -> false end
     cache = Map.get(state, :number_ranks, %{})
     any = level == "any"
-    key = {any, pattern || k, if(any, do: origin)}
+    key = {Index.root(id), any, pattern || k, if(any, do: origin)}
     ranks = Map.get(cache, key, %{})
 
     {list, ranks, state} =
@@ -129,18 +132,22 @@ defmodule Formata.XML.XSLT.Number do
 
           prev =
             if not (is_struct(node, Attribute) or is_struct(node, Namespace)),
-              do: elem(index, id).previous
+              do: Index.previous(index, id)
 
           previous(prev, index, test, stop, ranks, 1, state)
 
         :error ->
-          previous(id - 1, index, test, stop, ranks, if(test.(id), do: 1, else: 0), state)
+          n = if test.(id), do: 1, else: 0
+          previous(predecessor(id), index, test, stop, ranks, n, state)
       end
 
     {n, Map.put(ranks, id, n), state}
   end
 
-  defp previous(id, _, _, _, _, n, state) when id in [nil, -1], do: {n, state}
+  # level="any" stops at this document's root, including on a root match.
+  defp predecessor(id), do: if(id != Index.root(id), do: id - 1)
+
+  defp previous(nil, _, _, _, _, n, state), do: {n, state}
 
   defp previous(id, index, test, stop, ranks, n, state) do
     node = Index.node_at(index, id)
@@ -148,7 +155,7 @@ defmodule Formata.XML.XSLT.Number do
 
     cond do
       is_struct(node, Attribute) or is_struct(node, Namespace) ->
-        previous(id - 1, index, test, stop, ranks, n, state)
+        previous(predecessor(id), index, test, stop, ranks, n, state)
 
       stop && stop.(id) ->
         {n, state}
@@ -157,7 +164,7 @@ defmodule Formata.XML.XSLT.Number do
         {n + Map.fetch!(ranks, id), state}
 
       true ->
-        prev = if stop, do: id - 1, else: elem(index, id).previous
+        prev = if stop, do: predecessor(id), else: Index.previous(index, id)
         previous(prev, index, test, stop, ranks, if(test.(id), do: n + 1, else: n), state)
     end
   end

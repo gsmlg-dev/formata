@@ -24,6 +24,34 @@ defmodule Formata.XML.XPath.Index do
     defstruct [:node, :parent, :previous, :first_attribute, :first_child, :stop]
   end
 
+  # XSLT can load documents while evaluating an expression. Keep each local
+  # tuple intact and assign a disjoint range of integers in first-load order.
+  # 48 bits comfortably cover any tuple offset. The principal document and
+  # standalone XPath retain their existing occurrence IDs.
+  @stride Bitwise.bsl(1, 48)
+
+  def forest(index, ids), do: %{0 => {index, ids}}
+
+  def append(forest, index, ids) do
+    base = map_size(forest) * @stride
+    ids = Map.new(ids, fn {name, id} -> {name, base + id} end)
+    {Map.put(forest, base, {index, ids}), base}
+  end
+
+  def root(id), do: id - rem(id, @stride)
+  def ids(forest, id), do: elem(Map.fetch!(forest, root(id)), 1)
+
+  # A nested expression may have loaded a document since the caller's
+  # context was created. Read the latest index from the threaded state.
+  def current(_, %{index: index}), do: index
+  def current(%{index: index}, _), do: index
+
+  defp local(forest, id) do
+    base = root(id)
+    {index, _} = Map.fetch!(forest, base)
+    {index, id - base, base}
+  end
+
   def build(%Element{} = root, budget), do: build_document(%Document{root: root}, 1, budget)
 
   def build(%Document{} = doc, budget), do: build_document(doc, 0, budget)
@@ -100,8 +128,23 @@ defmodule Formata.XML.XPath.Index do
 
   defp bind(_, _), do: invalid()
 
-  def node_at(index, id), do: elem(index, id).node
-  def subtree_end(index, id), do: elem(index, id).stop
+  def node_at(index, id) when is_tuple(index), do: elem(index, id).node
+
+  def node_at(forest, id) do
+    {index, offset, _} = local(forest, id)
+    node_at(index, offset)
+  end
+
+  def subtree_end(index, id), do: link(index, id, :stop)
+  def parent(index, id), do: link(index, id, :parent)
+  def previous(index, id), do: link(index, id, :previous)
+
+  defp link(index, id, field) when is_tuple(index), do: Map.fetch!(elem(index, id), field)
+
+  defp link(forest, id, field) do
+    {index, offset, base} = local(forest, id)
+    if target = link(index, offset, field), do: base + target
+  end
 
   defp visit(
          %Element{name: %Name{} = name, children: kids, attributes: attrs} = node,
@@ -308,6 +351,11 @@ defmodule Formata.XML.XPath.Index do
          %{}}
       )
 
+  def string(forest, id, budget) when is_map(forest) do
+    {index, offset, _} = local(forest, id)
+    string(index, offset, budget)
+  end
+
   def string(index, id, budget) do
     entry = elem(index, id)
 
@@ -357,6 +405,11 @@ defmodule Formata.XML.XPath.Index do
 
   def language(_, nil, budget), do: {nil, budget}
 
+  def language(forest, id, budget) when is_map(forest) do
+    {index, offset, _} = local(forest, id)
+    language(index, offset, budget)
+  end
+
   def language(index, id, budget) do
     entry = elem(index, id)
     budget = Budget.charge(budget, entry.first_child - id)
@@ -385,7 +438,15 @@ defmodule Formata.XML.XPath.Index do
   # Materialize candidates in axis order so reverse-axis predicates see
   # the closest preceding node first. Exclude attributes from tree axes.
   # A leading literal [1] needs only the first *matching* candidate.
-  def select(index, id, axis, test, budget, take \\ :all) do
+  def select(index, id, axis, test, budget, take \\ :all)
+
+  def select(forest, id, axis, test, budget, take) when is_map(forest) do
+    {index, offset, base} = local(forest, id)
+    {ids, budget} = select(index, offset, axis, test, budget, take)
+    if base == 0, do: {ids, budget}, else: {Enum.map(ids, &(&1 + base)), budget}
+  end
+
+  def select(index, id, axis, test, budget, take) do
     entry = elem(index, id)
     budget = Budget.charge(budget)
 

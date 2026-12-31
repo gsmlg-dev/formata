@@ -31,7 +31,14 @@ defmodule Formata.XML.XSLT do
   for the entry stylesheet. `:max_documents` defaults to 64, counting
   repeated references. Stylesheets share one `:max_bytes` limit. Compile-time
   options are invalid when transforming with a compiled stylesheet.
-  DTDs, extension functions and `document()` are unsupported.
+  DTDs and extension execution remain disabled.
+
+  Use `document()` to query more XML trees. The original stylesheet modules
+  and the principal input are already available. Other URIs require an
+  explicit runtime `:document_resolver`. Formata never opens files or
+  network connections. It caches each document for one transformation.
+  `key()` and `id()` use the document of the current context node.
+  See the [XSLT guide](xslt.md) for URI references and lookup examples.
 
   ## Options
 
@@ -41,14 +48,21 @@ defmodule Formata.XML.XSLT do
 
     * `:params` — map of global stylesheet parameters, keyed by unqualified
       names or `{uri, local}` pairs. Values can be strings, booleans or numbers.
+    * `:source_uri` — identifier and base URI of the principal input.
+    * `:document_resolver` — one-argument function receiving a map with
+      `:kind` set to `:document`, `:location`, `:base_uri` and `:uri`.
+      Return `{:ok, xml}` or `{:error, reason}`. The compile-time resolver
+      never handles runtime document requests.
+    * `:max_external_documents` — distinct runtime documents fetched (64).
+    * `:max_external_bytes` — cumulative bytes fetched at runtime (16 MiB).
     * `:on_message` — optional one-argument function called with
       `%{message: text, terminate: boolean}` for each `xsl:message`. By default
       no message is logged. Termination returns a `:terminated` error.
     * `:max_output_bytes` — serialized result bytes (16 MiB).
     * `:max_operations` — shared instruction and XPath budget (2,000,000).
     * `:max_template_depth` — nested template invocations (256).
-    * `:max_index_nodes` — source XPath nodes including attributes and
-      namespaces (250,000).
+    * `:max_index_nodes` — XPath nodes across all indexed trees including
+      attributes and namespace nodes when needed (250,000).
     * `:max_key_entries` — distinct key name, value and source node
       associations across all key indexes (250,000).
     * `:max_key_bytes` — combined value bytes of distinct name/value pairs
@@ -56,14 +70,17 @@ defmodule Formata.XML.XSLT do
     * `:max_string_bytes` — XPath and constructed strings (16 MiB).
   """
   alias Formata.Error
-  alias Formata.XML.{Document, Element, Encoder, Limits, Parser, Syntax}
+  alias Formata.XML.{Document, Element, Encoder, Limits, Parser, Resource, Syntax}
   alias Formata.XML.XSLT.{Compiler, Output, Result, Runtime, XMLOutput}
   @enforce_keys [:program]
   defstruct [:program]
   @opaque t :: %__MODULE__{program: map}
   @type input :: binary | Document.t() | Element.t()
   @module_options [:base_uri, :resolver, :max_documents]
+  @runtime_options [:params, :on_message, :document_resolver, :source_uri]
   @defaults %{
+    max_external_documents: 64,
+    max_external_bytes: 16_777_216,
     max_output_bytes: 16_777_216,
     max_operations: 2_000_000,
     max_template_depth: 256,
@@ -89,32 +106,15 @@ defmodule Formata.XML.XSLT do
            (is_nil(opts.resolver) or is_function(opts.resolver, 1)) and
              (is_nil(opts.base_uri) or (is_binary(opts.base_uri) and String.valid?(opts.base_uri))) and
              is_integer(opts.max_documents) and opts.max_documents > 0 do
-      read = fn source, remaining ->
-        limits = %{limits | max_bytes: remaining}
-
-        with {:ok, doc} <- document(source, limits) do
-          size =
-            if is_binary(source) do
-              byte_size(source)
-            else
-              {:ok, data} = Encoder.encode_to_iodata(doc, limits)
-              IO.iodata_length(data)
-            end
-
-          {doc.root, size}
-        else
-          {:error, [err | _]} -> throw({:xslt, err})
-        end
-      end
-
-      {root, size} = read.(sheet, limits.max_bytes)
-      program = Compiler.compile(root, Map.put(opts, :bytes, limits.max_bytes - size), read)
+      read = fn source, remaining -> read_document(source, %{limits | max_bytes: remaining}) end
+      {doc, size} = read.(sheet, limits.max_bytes)
+      program = Compiler.compile(doc, Map.put(opts, :bytes, limits.max_bytes - size), read)
       {:ok, %__MODULE__{program: program}}
     else
       _ -> invalid()
     end
   catch
-    {:xslt, error} -> {:error, [error]}
+    {tag, error} when tag in [:xslt, :xml_resource] -> {:error, [error]}
   end
 
   @doc "Transforms the source into UTF-8 XML, HTML or text."
@@ -130,11 +130,11 @@ defmodule Formata.XML.XSLT do
   defp execute(source, stylesheet, opts, mode) do
     with :ok <- keywords(opts),
          {modules, rest} <- Keyword.split(opts, @module_options),
-         {args, xml} <- Keyword.split(rest, [:params, :on_message | Map.keys(@defaults)]),
+         {args, xml} <- Keyword.split(rest, @runtime_options ++ Map.keys(@defaults)),
          {:ok, limits} <- Limits.parse(xml),
          {:ok, config} <- options(args),
-         {:ok, sheet} <- compiled(stylesheet, limits, modules),
-         {:ok, doc} <- document(source, limits) do
+         {:ok, sheet} <- compiled(stylesheet, limits, modules) do
+      {doc, _size} = read_document(source, limits)
       output = sheet.program.output
       # The text method discards markup. Bound intermediate construction
       # separately and apply the caller's byte limit to the actual output.
@@ -154,7 +154,7 @@ defmodule Formata.XML.XSLT do
       end
     end
   catch
-    {:xslt, error} ->
+    {tag, error} when tag in [:xslt, :xml_resource] ->
       {:error, [error]}
 
     {:xpath_error, code, message, details} ->
@@ -164,11 +164,24 @@ defmodule Formata.XML.XSLT do
   defp compiled(%__MODULE__{} = sheet, _, []), do: {:ok, sheet}
   defp compiled(%__MODULE__{}, _, _), do: invalid()
   defp compiled(sheet, limits, modules), do: program(sheet, limits, modules)
-  defp document(bytes, limits) when is_binary(bytes), do: Parser.decode(bytes, limits)
-  defp document(%Element{} = el, limits), do: document(%Document{root: el}, limits)
 
-  defp document(ast, limits) do
-    with {:ok, _} <- Encoder.encode_to_iodata(ast, limits), do: {:ok, ast}
+  # Validate ASTs with the same limits as binary inputs and account for
+  # their serialized byte size without flattening the encoder's iodata.
+  @doc false
+  def read_document(bytes, limits) when is_binary(bytes) do
+    case Parser.decode(bytes, limits) do
+      {:ok, doc} -> {doc, byte_size(bytes)}
+      {:error, [error | _]} -> throw({:xslt, error})
+    end
+  end
+
+  def read_document(%Element{} = el, limits), do: read_document(%Document{root: el}, limits)
+
+  def read_document(ast, limits) do
+    case Encoder.encode_to_iodata(ast, limits) do
+      {:ok, data} -> {ast, IO.iodata_length(data)}
+      {:error, [error | _]} -> throw({:xslt, error})
+    end
   end
 
   defp keywords(opts) do
@@ -180,11 +193,23 @@ defmodule Formata.XML.XSLT do
   defp options(opts) do
     {params, rest} = Keyword.pop(opts, :params, %{})
     {handler, rest} = Keyword.pop(rest, :on_message)
+    {resolver, rest} = Keyword.pop(rest, :document_resolver)
+    {uri, rest} = Keyword.pop(rest, :source_uri)
     config = Map.merge(@defaults, Map.new(rest))
 
-    if (is_nil(handler) or is_function(handler, 1)) and is_map(params) and not is_struct(params) and
+    if (is_nil(resolver) or is_function(resolver, 1)) and
+         (is_nil(uri) or (is_binary(uri) and String.valid?(uri))) and
+         (is_nil(handler) or is_function(handler, 1)) and is_map(params) and not is_struct(params) and
          Enum.all?(config, fn {_, n} -> is_integer(n) and n > 0 end) do
-      {:ok, Map.merge(config, %{params: params(params, config), on_message: handler})}
+      config =
+        Map.merge(config, %{
+          params: params(params, config),
+          on_message: handler,
+          source_uri: if(uri, do: Resource.resolve(nil, uri)),
+          document_resolver: resolver
+        })
+
+      {:ok, config}
     else
       invalid()
     end

@@ -391,10 +391,20 @@ priority. For each source document the runtime builds one XPath index and
 evaluates each match pattern once. Each imported module receives a postorder
 rank. A table keyed by mode and node occurrence stores the winning template
 for each rank. `xsl:apply-imports` restricts dispatch to the current module's
-import subtree. The runtime builds key tables from the current input only.
-It tracks key associations and distinct value bytes separately. Stylesheets
+import subtree. Key tables are built on the first lookup in each document.
+The runtime tracks key associations and distinct value bytes separately. Stylesheets
 that neither copy nodes nor query the namespace axis skip materializing
 namespace nodes in the source index. See the [XML performance guide](xml-stability.md). Built-in rules handle unmatched nodes.
+
+For `document()`, each compiled call records the declaring module and
+the effective base URI. The compiler retains the original module trees only
+for stylesheets that can query documents. At runtime each tree has its own
+XPath tuple and ID table. Disjoint integer ranges preserve occurrence
+identity and first-load order across trees. Local axis walks stay within
+one tuple. A transformation threads the latest index through nested XPath
+evaluations, together with the cache, match tables and resource counters.
+The primary source is first. A secondary tree acquires a match table on
+its first template dispatch. No lookup modifies the compiled stylesheet.
 
 Named calls, template applications and iteration carry an explicit dynamic
 context. Global bindings are shared within one transformation. A template
@@ -409,7 +419,9 @@ settings. They leave the result tree unchanged and count toward its byte limit.
 HTML and text serialize directly from ordered result nodes, counting output
 bytes as they go. The runtime shares one operation budget across all
 XPath evaluations and template calls. Resolution of includes and
-imports happens only through the caller's compile-time catalog. See the [XSLT guide](xslt.md) for the supported subset.
+imports happens only through the caller's compile-time catalog. Additional
+data uses a separate runtime callback. Both paths use the same URI
+resolution code. See the [XSLT guide](xslt.md) for the supported subset.
 
 ### Canonical XML
 

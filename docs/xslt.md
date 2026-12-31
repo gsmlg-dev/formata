@@ -85,8 +85,9 @@ Formata.XML.XSLT.compile(sheet, base_uri: "templates/main.xsl", resolver: resolv
 ```
 
 Only trusted catalog entries should be returned. The callback receives
-`:kind` (`:include` or `:import`), `:base_uri`, `:location` and `:uri`. No callback
-or external document is retained for runtime resolution. The default
+`:kind` (`:include` or `:import`), `:base_uri`, `:location` and `:uri`. The compiler
+does not retain this callback. A program containing `document()` retains the
+original module trees so it can query their content at runtime. The default
 64-document limit counts the principal stylesheet and each reference.
 The byte budget covers the expanded graph. Cycles are errors.
 
@@ -96,7 +97,7 @@ searches the imported subtree of the current template. Template priority
 and reverse declaration order break ties within a precedence level.
 
 - `xsl:key` declarations with the same expanded name contribute to one
-  per-transformation index. `key()` accepts scalar or node-set lookups
+  index per document, built on the first key lookup in that document. `key()` accepts scalar or node-set lookups
   and returns unique nodes in document order. `current()` keeps the outer
   evaluation node inside XPath predicates.
 - `xsl:attribute-set` supports composition through `use-attribute-sets` on
@@ -114,6 +115,88 @@ and reverse declaration order break ties within a precedence level.
   negative subpatterns, percent and per-mille scaling, with half-even
   rounding. Patterns are limited to 16,384 bytes. Currency signs and
   scientific notation are unsupported.
+
+## Joining XML documents
+
+Use [XSLT 1.0 document()](https://www.w3.org/TR/1999/REC-xslt-19991116#document)
+to read a lookup table, then change the context to that tree before calling
+`key()`. In this example the order supplies the SKU and the catalog supplies
+the product name.
+
+```elixir
+alias Formata.XML
+alias Formata.XML.XSLT
+
+sheet = """
+<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+  <xsl:output method="text"/>
+  <xsl:key name="product" match="item" use="@sku"/>
+  <xsl:template match="/">
+    <xsl:variable name="sku" select="/order/@sku"/>
+    <xsl:for-each select="document('catalog.xml')">
+      <xsl:value-of select="key('product', $sku)/@name"/>
+    </xsl:for-each>
+  </xsl:template>
+</xsl:stylesheet>
+"""
+
+files = %{"shop/catalog.xml" => ~s(<items><item sku="A" name="Tea"/></items>)}
+resolve = fn %{kind: :document, uri: uri} ->
+  case Map.fetch(files, uri) do
+    {:ok, data} -> {:ok, data}
+    :error -> {:error, :outside_catalog}
+  end
+end
+
+{:ok, program} = XSLT.compile(sheet, base_uri: "shop/main.xsl")
+source = ~s(<order sku="A"/>)
+{:ok, "Tea"} = XML.transform(source, program, document_resolver: resolve)
+```
+
+The resolver receives `%{kind: :document, location: ref, base_uri: base, uri: uri}`.
+The location excludes the fragment, and the URI is the resolved catalog key.
+Return `{:ok, input}` with UTF-8 XML, a document or a standalone element.
+Return `{:error, reason}` for an unavailable entry. A missing resolver or
+lookup failure produces `:resolution_failed`. An invalid reply produces
+`:invalid_resolver`. The XML parser rejects DTDs in every input.
+
+Keep runtime lookup permissions separate from the compile-time module
+catalog. Treat dynamic URIs as untrusted data and match the resolved URI
+against an explicit allowlist. Formata has no built-in URI transport.
+It resolves dot segments, escapes spaces and non-ASCII bytes, and permits
+relative catalog identifiers. A reference or resolved identifier is limited
+to 8,192 bytes. Leading `..` may remain in a relative identifier.
+
+### URI and node identity
+
+- A single string argument uses the stylesheet instruction's base URI.
+  `document('')` queries the original declaring module, including top-level
+  data, even when the module was included or imported.
+- A node-set argument uses each node's string value and base URI. Supply
+  `:source_uri` to identify the main input. Relative references inside
+  another document use its retrieval URI. Nested `xml:base` values are
+  resolved in order.
+- An explicit second argument must be a node-set. Its first node supplies
+  a shared base. `document('', /)` selects the current document root.
+  With an empty second node-set a relative reference returns no nodes
+  ([erratum E14](https://www.w3.org/1999/11/REC-xslt-19991116-errata/)).
+  Absolute references still work.
+- A simple fragment such as `catalog.xml#tea` selects the element with
+  `xml:id="tea"`. An unknown ID returns an empty node-set. XPointer
+  expressions are unsupported.
+- Repeated references to the same resolved URI share one tree, even across
+  fragments. Different source and stylesheet trees must have different URIs.
+  Within a transformation the source sorts first, followed by additional
+  trees in first-load order. Unions remove duplicate occurrences. Paths
+  beginning with `/`, `id()`, `key()`, matching and numbering use the
+  context node's document. A global variable starts at the primary source.
+
+Each transformation has its own cache. The additional documents returned
+by the resolver share `:max_external_documents` (64) and
+`:max_external_bytes` (16 MiB). Binary inputs count their original bytes.
+ASTs count their encoded size. Reused source and stylesheet trees do not
+consume either allowance. All trees share `:max_index_nodes` (250,000)
+and the operation and key budgets.
 
 ## Compatibility and messages
 
@@ -167,8 +250,8 @@ Omit the argument to identify the current context node.
 ## Scope and limits
 
 Unsupported features include non-UTF-8 output, locale-sensitive
-sorting, extension execution and
-`document()`. There is no implicit file access, network resolution, DTD
+sorting, extension execution and general XPointer fragments.
+There is no implicit file access, network resolution, DTD
 processing, dynamic code execution or option to turn off output escaping.
 
 Direct references determine global evaluation order. Templates called while
@@ -221,10 +304,11 @@ transcoded to UTF-8. The expected bytes are unchanged.
 
 HTML and text require exact bytes. XML also accepts equivalent parsed
 trees, ignoring the declaration, prefix spelling, attribute order,
-namespace declarations and CDATA boundaries. The 0.20.0 baseline matches
-1,524 cases, up from 1,365. All 166 remaining gaps (including unsupported features and disabled
+namespace declarations and CDATA boundaries. The 0.22.0 baseline matches
+1,560 cases, up from 1,524. All 130 remaining gaps (including unsupported features and disabled
 DTDs) are tracked by name and outcome in `scripts/fixtures/xslt-gaps.txt`.
 Any change fails the check. Use `--list` to inspect the gaps or `--strict`
 to fail on every remaining gap. Separately, the runner checks the precise
-error codes for 30 invalid `conferr/numberformaterr` stylesheets. These
+error codes for 30 invalid `conferr/numberformaterr` stylesheets and five
+document-related error cases. These
 negative tests are excluded from the 1,690 output comparisons.

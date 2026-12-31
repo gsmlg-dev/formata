@@ -61,6 +61,24 @@ defmodule Formata.XML.XSLT.NumberTest do
     assert render(body, source) == "<out>00.01.01.02.01.</out>"
   end
 
+  test "number patterns, preceding nodes and sibling ranks are scoped to the current document" do
+    body = """
+    <xsl:for-each select="/ | document('other.xml')">
+      <xsl:number level="any" count="/" format="[1]"/>
+      <xsl:for-each select="r/n">
+        <xsl:number level="single" count="n" format="(1,"/>
+        <xsl:number level="multiple" count="r | n" format="1.1,"/>
+        <xsl:number level="any" count="n" from="reset" format="1)"/>
+      </xsl:for-each>
+    </xsl:for-each>
+    """
+
+    resolve = fn %{kind: :document, uri: "other.xml"} -> {:ok, "<r><n/><reset/><n/></r>"} end
+
+    assert {:ok, "<out>[1](1,1.1,1)(2,1.2,2)[1](1,1.1,1)(2,1.2,1)</out>"} =
+             XSLT.transform("<r><n/><n/></r>", sheet(body), document_resolver: resolve)
+  end
+
   test "default node kinds distinguish PI targets, text, comments, and attributes" do
     body = """
     <xsl:for-each select="r/@* | r/node()"><xsl:number/></xsl:for-each>
