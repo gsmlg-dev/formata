@@ -7,6 +7,7 @@ defmodule Formata.XML.XSLT.Compiler do
   alias Formata.XML.XSLT.{
     AttributeSets,
     DecimalFormat,
+    Encoding,
     Expression,
     Modules,
     NamespaceAlias,
@@ -20,6 +21,7 @@ defmodule Formata.XML.XSLT.Compiler do
 
   def compile(doc, opts, read_source) do
     ctx = %{
+      allow_raw: opts.allow_disable_output_escaping,
       scope: %{},
       globals: MapSet.new(),
       locals: MapSet.new(),
@@ -48,6 +50,8 @@ defmodule Formata.XML.XSLT.Compiler do
       })
 
     base = %{
+      compatibility: opts.compatibility,
+      allow_disable_output_escaping: opts.allow_disable_output_escaping,
       namespace_nodes: false,
       base_uri: base_uri,
       documents: false,
@@ -69,15 +73,15 @@ defmodule Formata.XML.XSLT.Compiler do
 
     output = program.output
 
-    unless String.upcase(output["encoding"] || "UTF-8", :ascii) == "UTF-8" and
-             (output["version"] in [nil, "1.0"] or
-                (output["method"] in ["html", "text"] and
-                   output["version"] in ["4.0", "4.01", "5.0"])),
-           do: unsupported("expected XML 1.0, HTML or text in UTF-8")
+    unless output["version"] in [nil, "1.0"] or
+             (output["method"] in ["html", "text"] and
+                output["version"] in ["4.0", "4.01", "5.0"]),
+           do: unsupported("expected XML 1.0, HTML or text")
 
     %{
       program
-      | namespace_nodes: program.namespace_nodes or declarations_need?(program, :namespace),
+      | output: Encoding.normalize(output, opts.compatibility),
+        namespace_nodes: program.namespace_nodes or declarations_need?(program, :namespace),
         documents:
           if(program.documents or declarations_need?(program, :document),
             do: documents,
@@ -127,7 +131,7 @@ defmodule Formata.XML.XSLT.Compiler do
     a = node.attrs
 
     unless a["method"] in [nil, "xml", "html", "text"],
-      do: unsupported("expected XML, HTML or text in UTF-8")
+      do: unsupported("expected XML, HTML or text")
 
     for k <- ["standalone", "omit-xml-declaration", "indent"],
         a[k] not in [nil, "yes", "no"],
@@ -315,16 +319,17 @@ defmodule Formata.XML.XSLT.Compiler do
     {:literal, node.name, node.ns, AttributeSets.uses(node, ctx), attrs, body(node.children, ctx)}
   end
 
-  defp instruction(%{tag: "text"} = node, _) do
-    escaping(node, [])
+  defp instruction(%{tag: "text"} = node, ctx) do
+    raw = raw?(node, [], ctx)
     unless Enum.all?(node.children, &is_binary/1), do: invalid("xsl:text requires character data")
-    IO.iodata_to_binary(node.children)
+    text = IO.iodata_to_binary(node.children)
+    if raw, do: {:raw, text}, else: text
   end
 
   defp instruction(%{tag: "value-of"} = node, ctx) do
-    escaping(node, ["select"])
+    raw = raw?(node, ["select"], ctx)
     empty(node)
-    {:value, expr(node, "select", ctx)}
+    {if(raw, do: :raw_value, else: :value), expr(node, "select", ctx)}
   end
 
   defp instruction(%{tag: "copy-of"} = node, ctx) do
@@ -499,11 +504,15 @@ defmodule Formata.XML.XSLT.Compiler do
         do: unsupported("unsupported attribute #{key} on xsl:#{node.tag}")
   end
 
-  defp escaping(node, attrs) do
+  defp raw?(node, attrs, ctx) do
     allow(node, ["disable-output-escaping" | attrs])
 
-    if node.attrs["disable-output-escaping"] not in [nil, "no"],
-      do: unsupported("disabling output escaping is unsupported")
+    case node.attrs["disable-output-escaping"] do
+      v when v in [nil, "no"] -> false
+      "yes" when ctx.allow_raw -> true
+      "yes" -> unsupported("disable-output-escaping requires explicit opt-in")
+      _ -> invalid("expected yes or no for disable-output-escaping")
+    end
   end
 
   defp empty(node), do: if(node.children != [], do: invalid("expected empty xsl:#{node.tag}"))

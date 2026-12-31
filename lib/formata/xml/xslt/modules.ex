@@ -20,7 +20,7 @@ defmodule Formata.XML.XSLT.Modules do
       bytes: opts.bytes
     }
 
-    state = group(Stylesheet.read(doc.root, base), [base], state)
+    state = group(Stylesheet.module(doc.root, base, opts.compatibility), [base], state)
     {Enum.reverse(state.groups), base, state.documents}
   end
 
@@ -98,6 +98,6 @@ defmodule Formata.XML.XSLT.Modules do
         documents: Map.put_new(state.documents, uri, doc)
     }
 
-    {Stylesheet.read(doc.root, uri), uri, state}
+    {Stylesheet.module(doc.root, uri, state.opts.compatibility), uri, state}
   end
 end

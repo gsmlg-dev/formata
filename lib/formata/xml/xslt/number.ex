@@ -102,10 +102,21 @@ defmodule Formata.XML.XSLT.Number do
         {[n], ranks, state}
       else
         {ids, state} = Index.select(index, id, :ancestor_or_self, :node, state)
-        candidates = ids |> Enum.take_while(&(not stop.(&1))) |> Enum.filter(test)
 
         ordered =
-          if level == "single", do: Enum.take(candidates, 1), else: Enum.reverse(candidates)
+          case level do
+            "single" ->
+              # Xalan counts the boundary itself if it also matches count.
+              match = Enum.find(ids, &(stop.(&1) or test.(&1)))
+
+              if match && test.(match) &&
+                   (state.limits.compatibility == :xalan or not stop.(match)),
+                 do: [match],
+                 else: []
+
+            "multiple" ->
+              ids |> Enum.take_while(&(not stop.(&1))) |> Enum.filter(test) |> Enum.reverse()
+          end
 
         {list, {ranks, state}} =
           Enum.map_reduce(ordered, {ranks, state}, fn target, {ranks, state} ->
@@ -189,12 +200,13 @@ defmodule Formata.XML.XSLT.Number do
       end
 
     group = grouping(opts["grouping-size"], opts["grouping-separator"])
+    greek = state.limits.compatibility == :xalan and opts["letter-value"] == "alphabetic"
     state = Result.emit(state, prefix)
 
     {_, _, state} =
       Enum.reduce(list, {tokens, nil, state}, fn n, {[token | tail] = tokens, sep, state} ->
         state = if sep, do: Result.emit(state, sep), else: state
-        state = Result.emit(state, render(n, token, group))
+        state = Result.emit(state, render(n, token, group, greek))
 
         case tail do
           [] -> {tokens, sep || ".", state}
@@ -214,11 +226,19 @@ defmodule Formata.XML.XSLT.Number do
 
   defp grouping(_, _), do: nil
 
-  defp render(n, <<c>>, _) when n > 0 and c in [?A, ?a], do: alphabet(n, c, "")
-  defp render(n, "I", _) when n in 1..4999, do: roman(n)
-  defp render(n, "i", _) when n in 1..4999, do: String.downcase(roman(n), :ascii)
+  # Xalan uses both final sigma and sigma in its lowercase Greek sequence.
+  @latin_lower List.to_tuple(~c"abcdefghijklmnopqrstuvwxyz")
+  @latin_upper List.to_tuple(~c"ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+  @greek_lower List.to_tuple(~c"αβγδεζηθικλμνξοπρςστυφχψω")
+  @greek_upper List.to_tuple(~c"ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ")
+  defp render(n, "a", _, _) when n > 0, do: alphabet(n, @latin_lower, "")
+  defp render(n, "A", _, _) when n > 0, do: alphabet(n, @latin_upper, "")
+  defp render(n, "α", _, true) when n > 0, do: alphabet(n, @greek_lower, "")
+  defp render(n, "Α", _, true) when n > 0, do: alphabet(n, @greek_upper, "")
+  defp render(n, "I", _, _) when n in 1..4999, do: roman(n)
+  defp render(n, "i", _, _) when n in 1..4999, do: String.downcase(roman(n), :ascii)
 
-  defp render(n, token, group) do
+  defp render(n, token, group, _) do
     {width, zero} = decimal(token)
     digits = Integer.to_string(n) |> String.pad_leading(width, "0")
 
@@ -253,7 +273,12 @@ defmodule Formata.XML.XSLT.Number do
   defp run_length(c), do: if(digit?(c), do: 1 + run_length(c - 1), else: 0)
 
   defp alphabet(0, _, acc), do: acc
-  defp alphabet(n, c, acc), do: alphabet(div(n - 1, 26), c, <<c + rem(n - 1, 26), acc::binary>>)
+
+  defp alphabet(n, letters, acc) do
+    base = tuple_size(letters)
+    cp = elem(letters, rem(n - 1, base))
+    alphabet(div(n - 1, base), letters, <<cp::utf8, acc::binary>>)
+  end
 
   defp roman(0), do: ""
 

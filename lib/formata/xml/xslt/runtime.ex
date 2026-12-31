@@ -29,7 +29,8 @@ defmodule Formata.XML.XSLT.Runtime do
         built: 0,
         bytes: 0,
         temp_bytes: 0,
-        temporary: false
+        temporary: false,
+        raw_text: config.allow_raw
       })
 
     state = if program.namespace_nodes, do: state, else: Map.put(state, :scope, nil)
@@ -214,22 +215,48 @@ defmodule Formata.XML.XSLT.Runtime do
 
   defp binding_value({:body, body}, ctx, state) do
     {nodes, state} = temporary(body, ctx, state)
-    text = Formata.XML.text(%Element{name: %Formata.XML.Name{local: "fragment"}, children: nodes})
+    text = IO.iodata_to_binary(fragment_text(nodes))
     {{:fragment, text, nodes}, Budget.string(state, text)}
   end
 
-  defp temporary(body, ctx, state) do
+  # Copying a result tree fragment retains its serialization hints.
+  # Converting it to a string returns only its descendant characters.
+  defp fragment_text(nodes) do
+    Enum.map(nodes, fn
+      text when is_binary(text) -> text
+      {:raw, text} -> text
+      %Element{children: children} -> fragment_text(children)
+      _ -> []
+    end)
+  end
+
+  defp temporary(body, ctx, state, raw_text \\ true) do
     # Temporary trees have a separate cumulative allowance. Constructing
     # the text of an attribute must not debit its final output size twice.
-    result = run(body, ctx, %{state | frame: Result.root(), temporary: true})
-    {Result.children(result.frame), %{result | frame: state.frame, temporary: state.temporary}}
+    result =
+      run(body, ctx, %{
+        state
+        | frame: Result.root(),
+          temporary: true,
+          raw_text: raw_text and state.limits.allow_raw
+      })
+
+    {Result.children(result.frame),
+     %{result | frame: state.frame, temporary: state.temporary, raw_text: state.raw_text}}
   end
 
   defp text(body, ctx, state) do
-    {nodes, state} = temporary(body, ctx, state)
+    {nodes, state} = temporary(body, ctx, state, false)
 
-    if not Enum.all?(nodes, &is_binary/1),
-      do: XSLT.fail(:invalid_result, "expected text-only construction")
+    # XSLT 1.0 §§7.1.3, 7.3 and 7.4 discard an offending node together
+    # with all of its descendants. Computing its string-value would leak
+    # nested content into the surrounding attribute, PI or comment.
+    nodes =
+      cond do
+        state.limits.compatibility == :xalan -> Enum.filter(nodes, &is_binary/1)
+        Enum.all?(nodes, &is_binary/1) -> nodes
+        true -> XSLT.fail(:invalid_result, "expected text-only construction")
+      end
 
     value = IO.iodata_to_binary(nodes)
     {value, Budget.string(state, value)}
@@ -303,15 +330,27 @@ defmodule Formata.XML.XSLT.Runtime do
   defp execute({:dynamic, kind, parts, ns, scope, uses, body}, ctx, state) do
     {raw, state} = avt(parts, ctx, state)
     {uri, state} = if ns, do: avt(ns, ctx, state), else: {nil, state}
-    name = Expression.name(raw, kind, uri, scope)
+    name = Expression.computed_name(raw, kind, uri, scope, state.limits.compatibility)
 
-    if kind == :element do
-      parent = state.frame
-      state = AttributeSets.emit(uses, ctx, Result.open(state, name, %{}), &run/3)
-      Result.close(run(body, ctx, state), parent)
-    else
-      {value, state} = text(body, ctx, state)
-      Result.attribute(state, name, value)
+    case {kind, name} do
+      {:element, nil} ->
+        # Keep children of a skipped wrapper, but never let its attributes
+        # attach to the surrounding element (XSLT 1.0 §7.1.2).
+        parent = state.frame
+        result = run(body, ctx, %{state | frame: %{parent | name: nil}})
+        %{result | frame: %{result.frame | name: parent.name}}
+
+      {:attribute, nil} ->
+        state
+
+      {:element, name} ->
+        parent = state.frame
+        state = AttributeSets.emit(uses, ctx, Result.open(state, name, %{}), &run/3)
+        Result.close(run(body, ctx, state), parent)
+
+      {:attribute, name} ->
+        {value, state} = text(body, ctx, state)
+        Result.attribute(state, name, value)
     end
   end
 
@@ -324,6 +363,13 @@ defmodule Formata.XML.XSLT.Runtime do
     {target, state} = avt(name, ctx, state)
     {value, state} = text(body, ctx, state)
     Result.emit(state, %ProcessingInstruction{target: target, data: value})
+  end
+
+  defp execute({:raw, value}, _, state), do: emit_raw(state, value)
+
+  defp execute({:raw_value, expr}, ctx, state) do
+    {value, state} = Evaluator.eval({:call, "string", [expr]}, ctx, state)
+    emit_raw(state, value)
   end
 
   defp execute({:value, expr}, ctx, state) do
@@ -419,6 +465,7 @@ defmodule Formata.XML.XSLT.Runtime do
         mode =
           cond do
             type == "number" -> :number
+            state.limits.compatibility == :xalan -> XSLT.Collation.mode(lang, first)
             first == "upper-first" -> :upper
             first == "lower-first" or lang != nil -> :lower
             true -> :text
@@ -452,6 +499,11 @@ defmodule Formata.XML.XSLT.Runtime do
   defp sort_key(text, :number, state), do: {rank(Values.number(text)), state}
   defp sort_key(text, :text, state), do: {rank(text), state}
 
+  defp sort_key(text, {:collation, _, _} = mode, state) do
+    {key, state} = XSLT.Collation.key(text, mode, state)
+    {rank(key), state}
+  end
+
   # Unicode case mapping gives deterministic primary weights without
   # depending on the host locale. Case differences only break ties.
   defp sort_key(text, mode, state) do
@@ -481,6 +533,17 @@ defmodule Formata.XML.XSLT.Runtime do
   defp copy(id, body, ctx, state) do
     case Index.node_at(Index.current(ctx, state), id) do
       %Document{} ->
+        # Xalan applies the set to the enclosing element on a shallow
+        # root copy. Strict §7.5 only applies sets when copying elements.
+        state =
+          case body do
+            {uses, _} when state.limits.compatibility == :xalan ->
+              AttributeSets.emit(uses, ctx, state, &run/3)
+
+            _ ->
+              state
+          end
+
         copy_children(id, body, ctx, state)
 
       %Element{name: name, attributes: attrs, namespaces: declared} ->
@@ -534,5 +597,9 @@ defmodule Formata.XML.XSLT.Runtime do
     Result.close(Enum.reduce(e.children, state, &copy_result/2), parent)
   end
 
+  defp copy_result({:raw, text}, state), do: emit_raw(state, text)
   defp copy_result(node, state), do: Result.emit(state, node)
+
+  defp emit_raw(%{raw_text: true} = state, text), do: Result.emit(state, {:raw, text})
+  defp emit_raw(state, text), do: Result.emit(state, text)
 end

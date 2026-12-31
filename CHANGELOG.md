@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-31
+
+### XSLT 1.0 output and Xalan compatibility
+
+- Add UTF-16, ISO-8859-1 and US-ASCII output alongside UTF-8. Honor the serialized byte limit after transcoding and emit numeric references where the output method permits them.
+- Add optional `compatibility: :xalan` for HTML layout and entities, XML fragments, computed names, attribute sets, copy operations and comment and processing instruction recovery. The default remains `:strict`.
+- Support selected collation rules including Polish and Russian letter order, Greek alphabetic numbering and overlapping count boundaries in the Xalan profile.
+- Keep `disable-output-escaping` off by default in both profiles. Trusted transformations can enable it separately with `allow_disable_output_escaping: true`. The document API always returns ordinary text.
+- Compare both profiles against the same 1,690 pinned Xalan cases, including the supplied sort parameters. Default options match 1,563. Xalan compatibility with raw output allowed matches 1,642. Both retain every previous match. Keep 35 negative checks separate.
+
 ## [0.22.0] - 2026-12-31
 
 ### XSLT 1.0 multi-document transformations

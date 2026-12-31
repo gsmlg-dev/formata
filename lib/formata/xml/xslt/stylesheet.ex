@@ -17,10 +17,11 @@ defmodule Formata.XML.XSLT.Stylesheet do
 
   # Every imported or included document starts with a fresh set of bindings,
   # extension designations and processing mode, even at the same import rank.
-  def read(root, uri) do
+  def module(root, uri, compatibility) do
     ctx = %{
       scope: Namespaces.initial(),
       origin: {uri, uri},
+      compatibility: compatibility,
       preserve: false,
       excluded: MapSet.new([@xsl, @xml]),
       extensions: MapSet.new(),
@@ -161,10 +162,13 @@ defmodule Formata.XML.XSLT.Stylesheet do
   defp children(el, tag, ctx) do
     top = tag in @roots
 
-    # Comments and processing instructions are absent from the stylesheet
-    # tree, so coalesce the text across them before stripping whitespace.
+    # Comments never separate text nodes. Xalan treats a processing
+    # instruction as a boundary when stripping stylesheet whitespace.
     el.children
-    |> Enum.filter(&(is_binary(&1) or is_struct(&1, Element) or is_struct(&1, Formata.XML.CDATA)))
+    |> Enum.reject(
+      &(is_struct(&1, Formata.XML.Comment) or
+          (ctx.compatibility != :xalan and is_struct(&1, Formata.XML.ProcessingInstruction)))
+    )
     |> Compiler.coalesce()
     |> Enum.flat_map(fn
       %Element{name: %{uri: uri, local: local}} = child ->
@@ -178,6 +182,9 @@ defmodule Formata.XML.XSLT.Stylesheet do
 
       s when is_binary(s) ->
         if tag == "text" or ctx.preserve or not Compiler.whitespace?(s), do: [s], else: []
+
+      _ ->
+        []
     end)
   end
 
@@ -186,7 +193,7 @@ defmodule Formata.XML.XSLT.Stylesheet do
       Enum.flat_map(el.attributes, fn a ->
         cond do
           a.name.uri != @xsl -> [{a.name, a.value}]
-          a.name.local in @literal_attrs or ctx.forward -> []
+          a.name.local in @literal_attrs or ctx.forward or ctx.compatibility == :xalan -> []
           true -> unsupported("unsupported xsl:#{a.name.local} on literal element")
         end
       end)

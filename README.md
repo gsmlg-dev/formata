@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.22.0"}
+    {:formata, "~> 0.23.0"}
   ]
 end
 ```
@@ -604,7 +604,11 @@ iex> Formata.XML.transform(source, program, params: %{"min" => 3})
 Use `Formata.XML.XSLT.transform_to_document/3` to query or validate the
 single-root XML result tree. For serialized output, use `xsl:output` with
 `method="xml"`, `method="html"` or `method="text"`. An unqualified HTML root
-can also select HTML automatically.
+can also select HTML automatically. Output defaults to UTF-8. Stylesheets can
+also request UTF-16, ISO-8859-1 or US-ASCII. Compile with `compatibility: :xalan`
+to opt into Xalan HTML layout, limited language-aware sorting and recovery
+of some construction errors. Raw output requires a separate opt-in and
+should only be used with trusted data.
 Imports and includes require a caller-supplied resolver at compile time.
 Stylesheets support keys, numbering, decimal formats, attribute sets and
 namespace aliases. Use `on_message:` to receive `xsl:message` events and

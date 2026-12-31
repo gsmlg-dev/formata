@@ -149,6 +149,29 @@ defmodule Formata.XML.XSLT.Expression do
     {uri, local}
   end
 
+  # Only computed names can recover. Static QName references (e.g. keys,
+  # variables and attribute sets) must still resolve when compiling.
+  # A supplied namespace may give an attribute an expanded name even
+  # when the requested prefix cannot be used for serialization (§7.1.3).
+  def computed_name("xmlns:" <> local, :attribute, uri, scope, :xalan)
+      when is_binary(uri) and uri != "" do
+    if Syntax.valid_ncname?(local), do: computed_name(local, :attribute, uri, scope, :xalan)
+  end
+
+  def computed_name(value, kind, uri, scope, compatibility) do
+    case name(value, kind, uri, scope) do
+      %Name{prefix: nil, local: "xmlns"} when kind == :attribute and compatibility == :xalan ->
+        nil
+
+      name ->
+        name
+    end
+  catch
+    {:xslt, %{code: code}}
+    when compatibility == :xalan and code in [:invalid_name, :unbound_prefix] ->
+      nil
+  end
+
   def name(value, kind, uri, scope) do
     {prefix, local} =
       case :binary.split(value, ":") do

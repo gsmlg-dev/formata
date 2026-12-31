@@ -7,9 +7,13 @@ defmodule XSLTConformance do
   @base "xalan-test-#{@sha}/tests/"
   @digest "698476b3c9ef8f15b75924a9e43126d8ae9841d23cf0af904eeeb79d62d348dc"
   @baseline Path.join(__DIR__, "fixtures/xslt-gaps.txt")
+  @defaults Path.join(__DIR__, "fixtures/xslt-default-gaps.txt")
+  @xalan [compatibility: :xalan, allow_disable_output_escaping: true]
 
   def run(argv) do
-    {opts, [path]} = OptionParser.parse!(argv, strict: [list: :boolean, strict: :boolean])
+    {opts, [path]} =
+      OptionParser.parse!(argv, strict: [list: :boolean, strict: :boolean, defaults: :boolean])
+
     unless Code.ensure_loaded?(:crypto), do: Mix.ensure_application!(:crypto)
     bytes = File.read!(path)
 
@@ -40,29 +44,41 @@ defmodule XSLTConformance do
 
     unless length(tests) == 1690, do: raise("unexpected catalog")
 
+    tests = Enum.sort(tests)
+    defaults = compare(tests, catalog, [], "Default")
+    gaps = compare(tests, catalog, @xalan, "Xalan compatibility")
+    check_decimal_errors(catalog)
+    check_document_errors(catalog)
+    selected = if opts[:defaults], do: defaults, else: gaps
+    if opts[:list], do: Enum.each(selected, &IO.puts/1)
+    verify(gaps, @baseline)
+    verify(defaults, @defaults)
+    if opts[:strict] && selected != [], do: System.halt(1)
+  end
+
+  defp compare(tests, catalog, options, label) do
     gaps =
-      for {name, expected} <- Enum.sort(tests),
-          result = check(name, expected, catalog),
+      for {name, expected} <- tests,
+          result = check(name, expected, catalog, options),
           result != :pass,
           do: "#{name} #{result}"
 
     IO.puts(
       :stderr,
-      "#{length(tests) - length(gaps)}/#{length(tests)} matched, #{length(gaps)} gaps"
+      "#{label}: #{length(tests) - length(gaps)}/#{length(tests)} matched, #{length(gaps)} gaps"
     )
 
-    check_decimal_errors(catalog)
-    check_document_errors(catalog)
-    if opts[:list], do: Enum.each(gaps, &IO.puts/1)
-    baseline = File.read!(@baseline) |> String.split("\n", trim: true)
+    gaps
+  end
+
+  defp verify(gaps, path) do
+    baseline = File.read!(path) |> String.split("\n", trim: true)
 
     if gaps != baseline do
       Enum.each(gaps -- baseline, &IO.puts(:stderr, "+ " <> &1))
       Enum.each(baseline -- gaps, &IO.puts(:stderr, "- " <> &1))
-      raise "XSLT results changed, review the differences"
+      raise "XSLT results changed, review #{Path.basename(path)}"
     end
-
-    if opts[:strict] && gaps != [], do: System.halt(1)
   end
 
   # Check the expected diagnostic, so an unrelated parser failure or
@@ -102,7 +118,7 @@ defmodule XSLTConformance do
     ]
 
     for {name, code} <- cases do
-      case transform(catalog, "conferr/", name) do
+      case transform(catalog, "conferr/", name, []) do
         {:error, [%{code: ^code}]} -> :ok
         other -> raise "#{name}: expected #{code}, got #{inspect(other, limit: 5)}"
       end
@@ -131,7 +147,7 @@ defmodule XSLTConformance do
 
   # Both resolvers can see only fixtures in their own input suite. URI
   # lookup is an exact map fetch, never a filesystem or network request.
-  defp transform(catalog, suite, name) do
+  defp transform(catalog, suite, name, options) do
     base = suite <> name
     sheet = base <> ".xsl"
     source = base <> ".xml"
@@ -144,9 +160,13 @@ defmodule XSLTConformance do
     end
 
     with {:ok, p} <-
-           XSLT.compile(Map.fetch!(catalog, sheet), resolver: resolver, base_uri: sheet),
+           XSLT.compile(
+             Map.fetch!(catalog, sheet),
+             [resolver: resolver, base_uri: sheet] ++ options
+           ),
          {:ok, result} <-
            XSLT.transform(Map.fetch!(catalog, source), p,
+             params: params(Map.get(catalog, base <> ".param", "")),
              source_uri: source,
              document_resolver: resolver,
              max_external_documents: 16,
@@ -156,8 +176,20 @@ defmodule XSLTConformance do
     end
   end
 
-  defp check(name, expected, catalog) do
-    with {:ok, result, method} <- transform(catalog, "conf/", name) do
+  # The archived sort tests supply language parameters outside the XSL.
+  defp params(bytes) do
+    for line <- String.split(bytes, "\n"),
+        line = String.trim(line),
+        line != "",
+        not String.starts_with?(line, "#"),
+        into: %{} do
+      [key, value] = String.split(line, "=", parts: 2)
+      {String.trim(key), String.trim(value)}
+    end
+  end
+
+  defp check(name, expected, catalog, options) do
+    with {:ok, result, method} <- transform(catalog, "conf/", name, options) do
       cond do
         expected == result -> :pass
         method in ["text", "html"] -> :serialization

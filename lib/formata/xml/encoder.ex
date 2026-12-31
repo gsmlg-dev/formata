@@ -70,12 +70,22 @@ defmodule Formata.XML.Encoder do
     doctype = state.layout && state.layout.doctype
 
     state = declaration(state, decl)
-    state = if decl && (pretty || doctype), do: put(state, "\n", [:declaration]), else: state
+
+    state =
+      if decl && (pretty || doctype || (state.layout && state.layout.declaration_break)),
+        do: put(state, "\n", [:declaration]),
+        else: state
+
     state = sequence(state, before, nil, 0, [:prolog])
     state = if doctype, do: put(state, doctype, [:doctype]), else: state
     state = element(state, root, context, 0, [])
     state = sequence(state, after_root, nil, 0, [:epilog])
     if pretty, do: put(state, "\n", []), else: state
+  end
+
+  defp document({:fragment, decl, items}, %{layout: layout} = state, context)
+       when is_map(layout) do
+    state |> declaration(decl) |> sequence(items, context, 0, [:children])
   end
 
   defp document(%Element{} = root, state, context), do: element(state, root, context, 0, [])
@@ -85,7 +95,8 @@ defmodule Formata.XML.Encoder do
 
   defp declaration(state, %Declaration{version: "1.0", encoding: encoding, standalone: standalone})
        when encoding in [nil, "UTF-8"] and standalone in [nil, true, false] do
-    enc = if encoding, do: ~s( encoding="UTF-8"), else: ""
+    name = if state.layout, do: state.layout.encoding, else: "UTF-8"
+    enc = if encoding, do: [" encoding=\"", name, "\""], else: ""
 
     flag =
       case standalone do
@@ -167,7 +178,10 @@ defmodule Formata.XML.Encoder do
     # Never introduce extra whitespace into mixed content.
     lines =
       opts.indent and not preserve and
-        not Enum.any?(node.children, &(is_binary(&1) or is_struct(&1, CDATA)))
+        not Enum.any?(
+          node.children,
+          &(is_binary(&1) or is_struct(&1, CDATA) or match?({:raw, _}, &1))
+        )
 
     raw = opts.cdata && MapSet.member?(opts.cdata, {node.name.uri, node.name.local})
     %{opts | preserve: preserve, lines: lines, raw_text: raw}
@@ -303,6 +317,22 @@ defmodule Formata.XML.Encoder do
   defp sequence(_, [a, b | _], _, _, path, index) when is_binary(a) and is_binary(b),
     do: invalid([index + 1 | path], "combine adjacent XML text nodes before encoding")
 
+  # A change of escaping mode does not create another XPath text node.
+  defp sequence(
+         %{layout: %{allow_raw: true}} = state,
+         [item | _] = items,
+         scope,
+         depth,
+         path,
+         index
+       )
+       when is_binary(item) or
+              (is_tuple(item) and tuple_size(item) == 2 and elem(item, 0) == :raw) do
+    state = count_node(state, [index | path])
+    {state, rest} = text_runs(state, items, [index | path])
+    sequence(state, rest, scope, depth, path, index + 1)
+  end
+
   defp sequence(state, [item | rest], scope, depth, path, index) do
     state = child(newline(state, path), item, scope, depth, [index | path])
     sequence(state, rest, scope, depth, path, index + 1)
@@ -349,17 +379,28 @@ defmodule Formata.XML.Encoder do
       else: put(state, ["<![CDATA[", value, "]]>"], path)
   end
 
-  defp child(%{layout: %{raw_text: true}} = state, value, _, _, path) when is_binary(value) do
-    state = count_node(state, path)
-    check_text(value, state, path)
-    state |> put("<![CDATA[", path) |> cdata(value, path) |> put("]]>", path)
-  end
-
   defp child(state, value, _, _, path) when is_binary(value) do
-    state |> count_node(path) |> escaped(value, :text, path)
+    state |> count_node(path) |> text(value, path)
   end
 
   defp child(_, _, _, _, path), do: invalid(path, "invalid XML child node")
+
+  defp text_runs(state, [{:raw, text} | rest], path) do
+    check_text(text, state, path)
+    text_runs(put(state, text, path), rest, path)
+  end
+
+  defp text_runs(state, [value | rest], path) when is_binary(value),
+    do: text_runs(text(state, value, path), rest, path)
+
+  defp text_runs(state, rest, _), do: {state, rest}
+
+  defp text(%{layout: %{raw_text: true}} = state, value, path) do
+    check_text(value, state, path)
+    state |> put("<![CDATA[", path) |> characters(value, :cdata, path) |> put("]]>", path)
+  end
+
+  defp text(state, value, path), do: escaped(state, value, :text, path)
 
   # A CDATA terminator can straddle an escape chunk. If it would, move it
   # wholly into the next chunk. Literal CR needs a reference outside CDATA.
@@ -411,8 +452,53 @@ defmodule Formata.XML.Encoder do
   defp escaped(state, value, mode, path) do
     check_text(value, state, path)
 
-    escape_value(state, value, mode, path)
+    characters(state, value, mode, path)
   end
+
+  # Only text and attribute values can contain character references.
+  # Split runs here so the normal escaping pass never quotes a reference.
+  defp characters(%{layout: %{repertoire: max}} = state, value, mode, path) when is_integer(max),
+    do: representable(value, value, max, state, mode, path)
+
+  defp characters(state, value, mode, path), do: escaped_run(state, value, mode, path)
+
+  defp representable(<<c::utf8, rest::binary>>, run, max, state, mode, path) when c <= max,
+    do: representable(rest, run, max, state, mode, path)
+
+  defp representable(<<_::utf8, _::binary>> = input, run, max, state, mode, path) do
+    text = binary_part(run, 0, byte_size(run) - byte_size(input))
+    state = escaped_run(state, text, mode, path)
+    state = if mode == :cdata, do: put(state, "]]>", path), else: state
+    references(input, max, state, mode, path, "")
+  end
+
+  defp representable(<<>>, run, _, state, mode, path), do: escaped_run(state, run, mode, path)
+
+  # Bound both the escape buffer and the number of iodata chunks retained
+  # for long runs outside the requested repertoire.
+  defp references(input, max, state, mode, path, acc) when byte_size(acc) >= 4096,
+    do: references(input, max, put(state, acc, path), mode, path, "")
+
+  defp references(<<c::utf8, rest::binary>>, max, state, mode, path, acc) when c > max,
+    do:
+      references(
+        rest,
+        max,
+        state,
+        mode,
+        path,
+        <<acc::binary, "&#", Integer.to_string(c)::binary, ";">>
+      )
+
+  defp references(rest, max, state, mode, path, acc) do
+    state = put(state, acc, path)
+    state = if mode == :cdata, do: put(state, "<![CDATA[", path), else: state
+    representable(rest, rest, max, state, mode, path)
+  end
+
+  defp escaped_run(state, "", _, _), do: state
+  defp escaped_run(state, value, :cdata, path), do: cdata(state, value, path)
+  defp escaped_run(state, value, mode, path), do: escape_value(state, value, mode, path)
 
   defp escape_value(state, value, mode, path) do
     pattern =

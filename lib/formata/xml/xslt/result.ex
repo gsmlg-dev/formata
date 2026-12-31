@@ -37,9 +37,9 @@ defmodule Formata.XML.XSLT.Result do
 
   defp misc?(node), do: is_struct(node, Comment) or is_struct(node, ProcessingInstruction)
   defp bad_root, do: fail(:invalid_result, "XSLT result must contain one document element")
-  defp declaration(%{"omit-xml-declaration" => "yes"}), do: nil
+  def declaration(%{"omit-xml-declaration" => "yes"}), do: nil
 
-  defp declaration(output) do
+  def declaration(output) do
     flag =
       case output["standalone"] do
         nil -> nil
@@ -127,12 +127,13 @@ defmodule Formata.XML.XSLT.Result do
     end
   end
 
-  def attribute(state, %Name{} = name, value) do
-    %{frame: f} = state
+  def attribute(%{frame: f} = state, _, _) when is_nil(f.name) or f.items != [] do
+    if state.limits.compatibility == :xalan,
+      do: Budget.charge(state),
+      else: fail(:late_attribute, "attribute must precede child content in an element")
+  end
 
-    if f.name == nil or f.items != [],
-      do: fail(:late_attribute, "attribute must precede child content in an element")
-
+  def attribute(%{frame: f} = state, %Name{} = name, value) do
     if name.prefix == "xmlns" or (is_nil(name.prefix) and name.local == "xmlns"),
       do: fail(:invalid_name, "cannot construct xmlns attribute")
 
@@ -171,36 +172,74 @@ defmodule Formata.XML.XSLT.Result do
   end
 
   def emit(state, ""), do: state
+  def emit(state, {:raw, ""}), do: state
 
-  def emit(state, text) when is_binary(text) do
-    # Consecutive text from different instructions is a single result
-    # node. Check the accumulated size before concatenation.
-    n = byte_size(text)
-    frame = state.frame
-    size = frame.text_bytes + n
-    Budget.check(state, :max_string_bytes, size)
-    state = if frame.text_bytes == 0, do: charge(state, n), else: bytes(state, n)
-    %{state | frame: %{frame | items: [text | frame.items], text_bytes: size}}
-  end
+  def emit(state, {:raw, text} = item) when is_binary(text),
+    do: append_text(state, item, byte_size(text))
+
+  def emit(state, text) when is_binary(text), do: append_text(state, text, byte_size(text))
 
   def emit(state, %Comment{value: value} = node) do
     Budget.check(state, :max_string_bytes, byte_size(value))
 
-    if String.contains?(value, ["--", "\r"]) or String.ends_with?(value, "-"),
+    if String.contains?(value, "\r"),
       do: fail(:invalid_result, "invalid XML comment content")
 
-    append(charge(state, byte_size(value)), node)
+    value =
+      cond do
+        not String.contains?(value, "--") and not String.ends_with?(value, "-") -> value
+        state.limits.compatibility == :xalan -> repair_comment(value, "")
+        true -> fail(:invalid_result, "invalid XML comment content")
+      end
+
+    Budget.check(state, :max_string_bytes, byte_size(value))
+    append(charge(state, byte_size(value)), %{node | value: value})
   end
 
   def emit(state, %ProcessingInstruction{target: t, data: data} = node) do
     Budget.check(state, :max_string_bytes, byte_size(data))
 
-    unless Syntax.valid_ncname?(t) and String.downcase(t, :ascii) != "xml" and
-             not String.contains?(data, ["?>", "\r"]) and
-             not String.starts_with?(data, [" ", "\t", "\n"]),
-           do: fail(:invalid_result, "invalid XML processing instruction")
+    cond do
+      not Syntax.valid_ncname?(t) or String.downcase(t, :ascii) == "xml" ->
+        if state.limits.compatibility == :xalan,
+          do: Budget.charge(state),
+          else: fail(:invalid_result, "invalid XML processing instruction")
 
-    append(charge(state, byte_size(t) + byte_size(data)), node)
+      String.contains?(data, "\r") or String.starts_with?(data, [" ", "\t", "\n"]) or
+          (state.limits.compatibility != :xalan and String.contains?(data, "?>")) ->
+        fail(:invalid_result, "invalid XML processing instruction")
+
+      true ->
+        data =
+          if state.limits.compatibility == :xalan,
+            do: :binary.replace(data, "?>", "? >", [:global]),
+            else: data
+
+        Budget.check(state, :max_string_bytes, byte_size(data))
+        append(charge(state, byte_size(t) + byte_size(data)), %{node | data: data})
+    end
+  end
+
+  # A run of three hyphens has two overlapping pairs. Retain the second
+  # hyphen for the next step to handle every pair and the final hyphen.
+  defp repair_comment("--" <> _ = text, acc) do
+    <<?-, rest::binary>> = text
+    repair_comment(rest, <<acc::binary, "- ">>)
+  end
+
+  defp repair_comment("-", acc), do: <<acc::binary, "- ">>
+  defp repair_comment("", acc), do: acc
+
+  defp repair_comment(<<c, rest::binary>>, acc),
+    do: repair_comment(rest, <<acc::binary, c>>)
+
+  # A change of escaping is a serialization boundary, not a new text node.
+  # Limit the entire run before joining chunks.
+  defp append_text(%{frame: frame} = state, item, n) do
+    size = frame.text_bytes + n
+    Budget.check(state, :max_string_bytes, size)
+    state = if frame.text_bytes == 0, do: charge(state, n), else: bytes(state, n)
+    %{state | frame: %{frame | items: [item | frame.items], text_bytes: size}}
   end
 
   def children(frame), do: merge(frame.items, [], [])

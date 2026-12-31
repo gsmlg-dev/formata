@@ -39,7 +39,7 @@ XSLT.transform(source, program, params: %{"minimum" => 10})
 ```
 
 `Formata.XML.XSLT.transform_to_document/3` returns the result as a validated
-XML document for further queries or schema validation. This API and XML serialization
+XML document for further queries or schema validation. This API and the default XML serializer
 require a single document element and allow comments and processing
 instructions around it. The XML serializer escapes text and attributes and
 emits a UTF-8 XML declaration by default.
@@ -60,7 +60,7 @@ for the following operations.
 | Construction | Literal result elements, `xsl:element`, `xsl:attribute`, `xsl:value-of`, `xsl:text`, `xsl:comment`, `xsl:processing-instruction`, `xsl:copy` and `xsl:copy-of`. Attributes must precede children. A computed attribute cannot declare `xmlns`. Use `{{` and `}}` for literal braces in attribute value templates. |
 | Namespaces | XPath unprefixed tests match names without a namespace. Use `exclude-result-prefixes` to omit unused stylesheet bindings. Copying elements retains their in-scope bindings. Copy standalone namespace nodes before attributes or children. Conflicting bindings fail. `xsl:namespace-alias` rewrites literal names and bindings, leaving XPath expressions and computed names unchanged. |
 | Whitespace | `xsl:strip-space`, `xsl:preserve-space`, `xml:space` and explicit `xsl:text`. CDATA boundaries are merged before whitespace handling. |
-| Output | UTF-8 XML 1.0, HTML or text. XML honors `omit-xml-declaration`, `standalone`, `cdata-section-elements` and external identifiers. |
+| Output | XML 1.0, HTML or text in UTF-8, UTF-16, ISO-8859-1 or US-ASCII. XML honors `omit-xml-declaration`, `standalone`, `cdata-section-elements` and external identifiers. |
 
 Global parameters use unqualified strings or `{uri, local}` pairs as keys.
 Supply binary, boolean, floating-point or exactly representable integer
@@ -107,7 +107,7 @@ and reverse declaration order break ties within a precedence level.
   explicit values, decimal grouping, Latin letters and Roman numerals.
   Values below 0.5, NaN and infinities use the XPath string value. With
   `level="any"`, an empty count retains the previous zero result.
-  Locale-specific numbering alphabets are unsupported.
+  The Xalan profile also supports alphabetic Greek numbering.
 - Use `format-number(1234.5, '#,##0.00')` to produce `1,234.50`. The optional
   third argument names an `xsl:decimal-format` in the expression's namespace
   scope. Named and default formats can customize digits, separators, signs,
@@ -247,12 +247,69 @@ Otherwise Formata uses XML. Set the method explicitly for HTML-only options.
 first node in document order or the empty string for an empty node-set.
 Omit the argument to identify the current context node.
 
+### Encodings
+
+`xsl:output` accepts `UTF-8` (the default), `UTF-16` (little endian with a
+byte-order mark), `ISO-8859-1` and `US-ASCII` (also `ASCII`). Names are
+case-insensitive. The XML declaration and HTML charset metadata identify
+the selected encoding. Binary inputs and strings in the public document
+tree stay UTF-8. The final `:max_output_bytes` includes the mark and the
+bytes of character references. Temporary UTF-8 buffers allow for the
+difference in size between encodings.
+
+In XML text and attribute values, an unrepresentable character becomes a
+decimal reference. CDATA sections close around references and reopen
+afterwards. HTML can also use references in regular text and attributes.
+Unrepresentable characters in names, comments, raw markup, scripts or
+text-method output return `:unrepresentable`.
+
+### Compatibility and escaping
+
+Pass these independent options to `Formata.XML.XSLT.compile/2` or to a
+transformation that takes an uncompiled stylesheet. They apply to the
+entire stylesheet, including imported and included modules.
+
+| Setting | Default | Effect when enabled |
+| --- | --- | --- |
+| `compatibility: :xalan` | `:strict` | Select the Xalan behavior described below. |
+| `allow_disable_output_escaping: true` | `false` | Permit an explicit `disable-output-escaping="yes"` on `xsl:text` or `xsl:value-of`. |
+
+**Only permit raw output for trusted stylesheets and trusted values.** It
+can insert arbitrary markup or produce malformed output. The Xalan profile
+alone keeps this permission off. Only the marked runs are written verbatim.
+Copying a result tree fragment with `xsl:copy-of` preserves its hints.
+Converting the fragment to a string discards them. Attribute, comment and
+processing instruction construction, text output and
+`transform_to_document/3` always use the characters as text.
+
+The Xalan profile implements selected conventions for compatibility with
+existing stylesheets and output comparisons.
+
+- HTML defaults to line breaks around structural elements, named references
+  for common HTML 4 characters, and Xalan-style metadata and URI escaping.
+  Set `indent="no"` for compact HTML.
+- XML serialization accepts fragments, including comment-only results.
+  The document API still requires a single root element. Unsupported
+  output encodings fall back to UTF-8 with the actual encoding declared.
+- Invalid computed element names drop the wrapper and retain its children.
+  Invalid or late attributes are discarded. Text-only constructors discard
+  nested elements and their descendants. The serializer repairs comment
+  hyphens and processing instruction terminators. A shallow document copy
+  can apply attribute sets to its enclosing element.
+- Unknown XSLT attributes on literal result elements are ignored.
+  Stylesheet comments join adjacent character data, while processing
+  instructions separate runs for whitespace stripping.
+- Text sorting uses decomposed Unicode strings and compares letters,
+  common accents and spacing, then case. Polish and Russian have tailored
+  letter ordering. This subset does not implement full Unicode collation.
+  Alphabetic Greek numbering accepts `α` or `Α`. Single-level numbering
+  includes a boundary matching both `count` and `from`.
+
 ## Scope and limits
 
-Unsupported features include non-UTF-8 output, locale-sensitive
-sorting, extension execution and general XPointer fragments.
-There is no implicit file access, network resolution, DTD
-processing, dynamic code execution or option to turn off output escaping.
+Unsupported features include extension execution and general XPointer
+fragments. There is no implicit file access, network resolution, DTD
+processing or dynamic code execution.
 
 Direct references determine global evaluation order. Templates called while
 evaluating a global binding can request another global on demand. Each
@@ -300,15 +357,26 @@ and run `mix run --no-start scripts/check_xslt_conformance.exs /path/to/xalan.zi
 The offline runner verifies SHA-256 and pairs 1,690 `conf-gold` output files
 with same-stem XML and XSL inputs. Seven outputs lack matching inputs.
 The resolver only reads archive fixtures. ISO-8859-1 XML inputs are
-transcoded to UTF-8. The expected bytes are unchanged.
+transcoded to UTF-8. The runner loads the supplied `.param` language
+settings for three sorting cases. Expected bytes are unchanged.
 
 HTML and text require exact bytes. XML also accepts equivalent parsed
 trees, ignoring the declaration, prefix spelling, attribute order,
-namespace declarations and CDATA boundaries. The 0.22.0 baseline matches
-1,560 cases, up from 1,524. All 130 remaining gaps (including unsupported features and disabled
-DTDs) are tracked by name and outcome in `scripts/fixtures/xslt-gaps.txt`.
-Any change fails the check. Use `--list` to inspect the gaps or `--strict`
-to fail on every remaining gap. Separately, the runner checks the precise
-error codes for 30 invalid `conferr/numberformaterr` stylesheets and five
-document-related error cases. These
-negative tests are excluded from the 1,690 output comparisons.
+namespace declarations and CDATA boundaries. Each run verifies both
+profiles against separate lists of case names and outcomes in
+`scripts/fixtures/`.
+
+| 0.23.0 profile | Matched | Gaps | Baseline |
+| --- | ---: | ---: | --- |
+| Default options | 1,563 | 127 | `xslt-default-gaps.txt` |
+| `compatibility: :xalan` and explicit permission for raw output | 1,642 | 48 | `xslt-gaps.txt` |
+
+Both retain all 1,560 matches from 0.22.0. Of the 48 compatibility gaps,
+29 involve disabled DTDs. Other differences include legacy encodings,
+serialization details, stylesheet diagnostics and vendor information.
+
+Any change fails the check. Use `--list` to inspect compatibility gaps,
+`--list --defaults` to see the default gaps or `--strict` to fail on any
+gap in the selected profile. Separate checks verify the precise error
+codes for 30 invalid decimal-format stylesheets and five document-related
+cases. These cases are excluded from the 1,690 output comparisons.

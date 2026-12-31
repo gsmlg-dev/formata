@@ -2,13 +2,18 @@ defmodule Formata.XML.XSLT.Output do
   @moduledoc false
 
   alias Formata.XML.{Attribute, Comment, Element, Name, ProcessingInstruction}
-  alias Formata.XML.XSLT.Compiler
+  alias Formata.XML.XSLT.{Compiler, Encoding, HTMLEntities}
   import Formata.XML.XSLT, only: [fail: 2, fail: 3]
 
   @void ~w(area base basefont br col frame hr img input isindex link meta param embed source track wbr)
   @blocks ~w(address article aside blockquote body caption colgroup dd div dl dt fieldset figcaption
              figure footer form h1 h2 h3 h4 h5 h6 head header hr li main nav ol p pre section table
              tbody td tfoot th thead tr ul)
+  # Consecutive inline siblings stay together even when indentation is
+  # requested. Table cells are adjacent in the Xalan HTML layout.
+  @inline ~w(a abbr acronym applet b basefont bdo big button cite code del dfn em font i iframe
+             img input ins kbd label map object q s samp select small span strike strong sub sup
+             td textarea th tt u var)
   @boolean ~w(allowfullscreen async autofocus autoplay checked compact controls declare default defer
               disabled formnovalidate hidden inert ismap itemscope loop multiple muted nohref nomodule noresize
               noshade novalidate nowrap open playsinline readonly required reversed selected)
@@ -27,23 +32,28 @@ defmodule Formata.XML.XSLT.Output do
   defp default([s | rest]) when is_binary(s),
     do: if(Compiler.whitespace?(s), do: default(rest), else: "xml")
 
+  defp default([{:raw, text} | rest]), do: default([text | rest])
   defp default([_ | rest]), do: default(rest)
   defp default([]), do: "xml"
 
   def serialize(items, output, limits) do
+    xalan = limits.compatibility == :xalan
+
     state = %{
+      xalan: xalan,
+      max_char: Encoding.repertoire(output) || 0x10FFFF,
       max: limits.max_output_bytes,
       size: 0,
       data: [],
       output: output,
       first: true,
-      indent: output["indent"] == "yes"
+      indent: output["indent"] == "yes" or (xalan and is_nil(output["indent"]))
     }
 
     result =
       case method(items, output) do
         "text" -> Enum.reduce(items, state, &text/2)
-        "html" -> children(items, :text, state)
+        "html" -> html_output(items, state)
       end
 
     {:ok, result.data |> Enum.reverse() |> IO.iodata_to_binary()}
@@ -52,12 +62,29 @@ defmodule Formata.XML.XSLT.Output do
   end
 
   defp text(s, state) when is_binary(s), do: put(state, s)
+  defp text({:raw, s}, state), do: put(state, s)
   defp text(%Element{children: nodes}, state), do: Enum.reduce(nodes, state, &text/2)
   defp text(_, state), do: state
 
-  defp children(nodes, mode, state),
-    do: Enum.reduce(nodes, state, fn node, state -> html(node, mode, state) end)
+  # Xalan emits the declaration ahead of any top-level PIs and terminates
+  # the last tag with a line break unless the stylesheet opts out.
+  defp html_output(items, %{xalan: true} = state) do
+    state =
+      if Enum.any?(items, &is_struct(&1, Element)),
+        do: doctype(%{state | first: false}),
+        else: state
 
+    state =
+      Enum.reduce(items, state, fn node, state ->
+        line(html(node, :text, state), is_struct(node, ProcessingInstruction))
+      end)
+
+    line(state, state.indent and is_struct(List.last(items), Element))
+  end
+
+  defp html_output(items, state), do: Enum.reduce(items, state, &html(&1, :text, &2))
+
+  defp html({:raw, text}, _, state), do: put(state, text)
   defp html(s, :raw, state) when is_binary(s), do: put(state, s)
   defp html(s, mode, state) when is_binary(s), do: escape(state, s, mode)
   defp html(%Comment{value: text}, _, state), do: put(state, ["<!--", text, "-->"])
@@ -110,29 +137,55 @@ defmodule Formata.XML.XSLT.Output do
         nodes =
           if tag == "head", do: Enum.reject(el.children, &encoding_meta?/1), else: el.children
 
-        # Explicit indentation must not introduce spaces between inline
-        # elements or change preformatted text, even inside nested tags.
-        parent = state.indent
-
+        # Preserve text inside preformatted and inline elements. Restore
+        # the parent setting when returning from a nested element.
         indent =
-          parent and tag not in [nil, "pre", "textarea", "script", "style"] and
+          state.indent and tag not in ["pre", "textarea", "script", "style"] and
+            if(state.xalan, do: tag not in @inline, else: tag != nil) and
             Formata.XML.attribute(el, {"http://www.w3.org/XML/1998/namespace", "space"}) !=
               "preserve"
 
-        lines =
-          indent and
-            ((tag == "head" and not Enum.any?(nodes, &is_binary/1)) or
-               (nodes != [] and Enum.all?(nodes, &block?/1)))
-
-        state = put(%{state | indent: indent}, ">")
-        state = if tag == "head", do: meta(line(state, lines)), else: state
-
-        state =
-          Enum.reduce(nodes, state, fn item, state -> html(item, mode, line(state, lines)) end)
-
-        put(line(%{state | indent: parent}, lines), ["</", qname, ">"])
+        body = contents(nodes, mode, tag, put(%{state | indent: indent}, ">"))
+        put(%{body | indent: state.indent}, ["</", qname, ">"])
     end
   end
+
+  defp contents(nodes, mode, tag, %{xalan: true, indent: true} = state) do
+    state = if tag == "head", do: meta(line(state, true)), else: state
+
+    {state, last} =
+      Enum.reduce(nodes, {state, :start}, fn node, {state, prev} ->
+        kind = layout(node)
+
+        newline =
+          (kind == :block and prev != :text) or
+            (kind == :inline and prev in [:start, :block])
+
+        {html(node, mode, line(state, newline)), kind}
+      end)
+
+    line(state, last != :text and (last != :start or tag == "head"))
+  end
+
+  defp contents(nodes, mode, tag, state) do
+    lines =
+      state.indent and
+        ((tag == "head" and not Enum.any?(nodes, &(layout(&1) == :text))) or
+           (nodes != [] and Enum.all?(nodes, &block?/1)))
+
+    state = if tag == "head", do: meta(line(state, lines)), else: state
+    state = Enum.reduce(nodes, state, fn item, state -> html(item, mode, line(state, lines)) end)
+    line(state, lines)
+  end
+
+  defp layout(%Element{name: %Name{uri: nil, local: local}}) do
+    if String.downcase(local, :ascii) in @inline, do: :inline, else: :block
+  end
+
+  defp layout(%Element{}), do: :block
+  defp layout({:raw, _}), do: :text
+  defp layout(s) when is_binary(s), do: :text
+  defp layout(_), do: :misc
 
   defp line(state, true), do: put(state, "\n")
   defp line(state, false), do: state
@@ -153,11 +206,12 @@ defmodule Formata.XML.XSLT.Output do
       is_nil(local) ->
         attribute(state, key, value, :xml_attr)
 
-      local in @boolean ->
+      local in @boolean and
+          (not state.xalan or value == "" or String.downcase(value, :ascii) == local) ->
         put(state, [" ", key])
 
       local in @uris and (local != "data" or tag == "object") ->
-        attribute(state, key, value, :uri)
+        attribute(state, key, value, if(state.xalan, do: :xalan_uri, else: :uri))
 
       true ->
         attribute(state, key, value, :attr)
@@ -169,10 +223,13 @@ defmodule Formata.XML.XSLT.Output do
   end
 
   defp meta(state) do
+    name = if state.xalan, do: "META", else: "meta"
+    encoding = state.output["encoding"] || "UTF-8"
+
     state
-    |> put(~s(<meta http-equiv="Content-Type" content="))
+    |> put(["<", name, ~s( http-equiv="Content-Type" content=")])
     |> escape(state.output["media-type"] || "text/html", :attr)
-    |> put(~s(; charset=UTF-8">))
+    |> put(["; charset=", encoding, "\">"])
   end
 
   defp encoding_meta?(%Element{name: %Name{uri: nil, local: local}, attributes: attrs}) do
@@ -193,18 +250,19 @@ defmodule Formata.XML.XSLT.Output do
     public = output["doctype-public"]
     system = output["doctype-system"]
 
-    cond do
-      public && system ->
-        put(state, ["<!DOCTYPE html PUBLIC ", quoted(public), " ", quoted(system), ">"])
+    name = if state.xalan, do: "HTML", else: "html"
 
-      public ->
-        put(state, ["<!DOCTYPE html PUBLIC ", quoted(public), ">"])
+    if public || system do
+      id =
+        cond do
+          public && system -> [" PUBLIC ", quoted(public), " ", quoted(system)]
+          public -> [" PUBLIC ", quoted(public)]
+          system -> [" SYSTEM ", quoted(system)]
+        end
 
-      system ->
-        put(state, ["<!DOCTYPE html SYSTEM ", quoted(system), ">"])
-
-      true ->
-        state
+      state |> put(["<!DOCTYPE ", name, id, ">"]) |> line(state.xalan)
+    else
+      state
     end
   end
 
@@ -224,33 +282,45 @@ defmodule Formata.XML.XSLT.Output do
     end
   end
 
-  # Bound allocations even when a large value needs escaping at every
-  # byte. Pass the next byte of the remaining input to preserve the HTML
-  # attribute exception for &{ across a chunk boundary.
-  defp escape(state, <<chunk::binary-size(4096), rest::binary>>, mode) do
-    next = if rest != "", do: :binary.first(rest)
-    state |> put(encode(chunk, mode, next, "")) |> escape(rest, mode)
+  # Flush a bounded buffer between characters. Keep the next byte of
+  # input visible for the HTML attribute exception for &{. URI escaping
+  # always operates on UTF-8 bytes, independent of the result encoding.
+  defp escape(state, body, mode), do: encode(body, mode, state, "")
+
+  defp encode("", _, state, ""), do: state
+  defp encode("", _, state, acc), do: put(state, acc)
+
+  defp encode(input, mode, state, acc) when byte_size(acc) >= 4096,
+    do: encode(input, mode, put(state, acc), "")
+
+  defp encode(<<c::utf8, rest::binary>>, mode, state, acc)
+       when c > 127 and mode not in [:uri, :xalan_uri] do
+    entity = if state.xalan and mode in [:attr, :text], do: HTMLEntities.get(c)
+
+    acc =
+      cond do
+        entity -> <<acc::binary, ?&, entity::binary, ?;>>
+        c > state.max_char -> <<acc::binary, "&#", Integer.to_string(c)::binary, ?;>>
+        true -> <<acc::binary, c::utf8>>
+      end
+
+    encode(rest, mode, state, acc)
   end
 
-  defp escape(state, "", _), do: state
-  defp escape(state, body, mode), do: put(state, encode(body, mode, nil, ""))
-
-  defp encode("", _, _, acc), do: acc
-
-  defp encode(<<c, rest::binary>>, mode, next, acc) do
+  defp encode(<<c, rest::binary>>, mode, state, acc) do
     acc =
       cond do
         c == ?& and mode in [:attr, :uri] and
-            (match?(<<"{", _::binary>>, rest) or (rest == "" and next == ?{)) ->
+            match?(<<"{", _::binary>>, rest) ->
           <<acc::binary, c>>
 
         c == ?& ->
           <<acc::binary, "&amp;">>
 
-        c == ?< and mode not in [:attr, :uri] ->
+        c == ?< and mode not in [:attr, :uri, :xalan_uri] ->
           <<acc::binary, "&lt;">>
 
-        c == ?> and mode not in [:attr, :uri] ->
+        c == ?> and mode not in [:attr, :uri, :xalan_uri] ->
           <<acc::binary, "&gt;">>
 
         c == ?" and mode in [:attr, :uri, :xml_attr] ->
@@ -265,14 +335,15 @@ defmodule Formata.XML.XSLT.Output do
         c == ?\t and mode == :xml_attr ->
           <<acc::binary, "&#x9;">>
 
-        mode == :uri and (c <= 32 or c >= 127) ->
+        (mode == :uri and (c <= 32 or c >= 127)) or
+            (mode == :xalan_uri and (c < 32 or c == ?" or c >= 127)) ->
           <<acc::binary, ?%, hex(div(c, 16)), hex(rem(c, 16))>>
 
         true ->
           <<acc::binary, c>>
       end
 
-    encode(rest, mode, next, acc)
+    encode(rest, mode, state, acc)
   end
 
   defp hex(n) when n < 10, do: ?0 + n

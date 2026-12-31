@@ -20,7 +20,7 @@ defmodule Formata.XML.XSLT do
 
   Templates support matching and named calls, modes, parameters, lexical
   variables, branching, iteration, literal and computed XML nodes, copying
-  and attribute value templates. Serialization uses UTF-8. The text method
+  and attribute value templates. Output defaults to UTF-8. The text method
   returns all descendant text. An unqualified HTML root selects HTML by
   default. For XML the serializer emits a declaration unless
   `xsl:output` specifies `omit-xml-declaration="yes"`.
@@ -32,6 +32,14 @@ defmodule Formata.XML.XSLT do
   repeated references. Stylesheets share one `:max_bytes` limit. Compile-time
   options are invalid when transforming with a compiled stylesheet.
   DTDs and extension execution remain disabled.
+
+  The compile-time option `compatibility: :xalan` selects Xalan-style HTML
+  serialization, limited language-aware collation and recovery of certain
+  result construction errors. The default is `:strict`. Both modes keep
+  escaping enabled unless `allow_disable_output_escaping: true` is supplied
+  separately when compiling a trusted stylesheet. Raw markup from an
+  `xsl:text` or `xsl:value-of` instruction can produce invalid or unsafe
+  output. The document API always treats these values as ordinary text.
 
   Use `document()` to query more XML trees. The original stylesheet modules
   and the principal input are already available. Other URIs require an
@@ -71,12 +79,18 @@ defmodule Formata.XML.XSLT do
   """
   alias Formata.Error
   alias Formata.XML.{Document, Element, Encoder, Limits, Parser, Resource, Syntax}
-  alias Formata.XML.XSLT.{Compiler, Output, Result, Runtime, XMLOutput}
+  alias Formata.XML.XSLT.{Compiler, Encoding, Output, Result, Runtime, XMLOutput}
   @enforce_keys [:program]
   defstruct [:program]
   @opaque t :: %__MODULE__{program: map}
   @type input :: binary | Document.t() | Element.t()
-  @module_options [:base_uri, :resolver, :max_documents]
+  @module_options [
+    :base_uri,
+    :resolver,
+    :max_documents,
+    :compatibility,
+    :allow_disable_output_escaping
+  ]
   @runtime_options [:params, :on_message, :document_resolver, :source_uri]
   @defaults %{
     max_external_documents: 64,
@@ -100,10 +114,20 @@ defmodule Formata.XML.XSLT do
   end
 
   defp program(sheet, limits, modules) do
-    opts = Map.merge(%{resolver: nil, base_uri: nil, max_documents: 64}, Map.new(modules))
+    defaults = %{
+      resolver: nil,
+      base_uri: nil,
+      max_documents: 64,
+      compatibility: :strict,
+      allow_disable_output_escaping: false
+    }
+
+    opts = Map.merge(defaults, Map.new(modules))
 
     with true <-
-           (is_nil(opts.resolver) or is_function(opts.resolver, 1)) and
+           opts.compatibility in [:strict, :xalan] and
+             is_boolean(opts.allow_disable_output_escaping) and
+             (is_nil(opts.resolver) or is_function(opts.resolver, 1)) and
              (is_nil(opts.base_uri) or (is_binary(opts.base_uri) and String.valid?(opts.base_uri))) and
              is_integer(opts.max_documents) and opts.max_documents > 0 do
       read = fn source, remaining -> read_document(source, %{limits | max_bytes: remaining}) end
@@ -117,7 +141,7 @@ defmodule Formata.XML.XSLT do
     {tag, error} when tag in [:xslt, :xml_resource] -> {:error, [error]}
   end
 
-  @doc "Transforms the source into UTF-8 XML, HTML or text."
+  @doc "Serializes XML, HTML or text using the stylesheet encoding (UTF-8 by default)."
   @spec transform(input, input | t, keyword) :: {:ok, binary} | {:error, Formata.XML.errors()}
   def transform(source, stylesheet, opts \\ []), do: execute(source, stylesheet, opts, :binary)
 
@@ -136,21 +160,40 @@ defmodule Formata.XML.XSLT do
          {:ok, sheet} <- compiled(stylesheet, limits, modules) do
       {doc, _size} = read_document(source, limits)
       output = sheet.program.output
-      # The text method discards markup. Bound intermediate construction
-      # separately and apply the caller's byte limit to the actual output.
+
+      config =
+        Map.merge(config, %{
+          compatibility: sheet.program.compatibility,
+          allow_raw: mode == :binary and sheet.program.allow_disable_output_escaping
+        })
+
+      # Keep intermediate UTF-8 construction bounded even if the requested
+      # wire encoding can use fewer bytes. Check the final wire size as well.
+      max = config.max_output_bytes
+      limit = if mode == :binary, do: Encoding.utf8_limit(output, max), else: max
+
       build =
         if output["method"] == "text" and mode == :binary,
-          do: %{config | max_output_bytes: max(limits.max_bytes, config.max_output_bytes)},
-          else: config
+          do: max(limits.max_bytes, limit),
+          else: limit
 
-      items = Runtime.transform(doc, sheet.program, build, limits)
+      items = Runtime.transform(doc, sheet.program, %{config | max_output_bytes: build}, limits)
 
-      if mode == :document or Output.method(items, output) == "xml" do
-        result = Result.document(items, output)
+      cond do
+        mode == :document ->
+          doc = Result.document(items, output)
+          XMLOutput.serialize(doc, output, %{limits | max_bytes: max}, mode, config)
 
-        XMLOutput.serialize(result, output, %{limits | max_bytes: config.max_output_bytes}, mode)
-      else
-        Output.serialize(items, output, config)
+        Output.method(items, output) == "xml" ->
+          doc = XMLOutput.result(items, output, config.compatibility)
+
+          with {:ok, data} <-
+                 XMLOutput.serialize(doc, output, %{limits | max_bytes: limit}, mode, config),
+               do: Encoding.encode(data, output, max)
+
+        true ->
+          with {:ok, data} <- Output.serialize(items, output, %{config | max_output_bytes: limit}),
+               do: Encoding.encode(data, output, max)
       end
     end
   catch

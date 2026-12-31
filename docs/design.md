@@ -417,7 +417,13 @@ children. The document API and XML method share the XML encoder. CDATA,
 indentation and the external document type identifier are serialization
 settings. They leave the result tree unchanged and count toward its byte limit.
 HTML and text serialize directly from ordered result nodes, counting output
-bytes as they go. The runtime shares one operation budget across all
+bytes as they go. For single-byte encodings, the serializer emits numeric
+references in eligible character data before transcoding. The final byte
+limit includes any UTF-16 byte-order mark. A compiled stylesheet fixes
+its compatibility profile and its separate permission for disabling
+escaping. An escaping hint survives copying a fragment but disappears
+on string conversion and never appears in the public document tree.
+The runtime shares one operation budget across all
 XPath evaluations and template calls. Resolution of includes and
 imports happens only through the caller's compile-time catalog. Additional
 data uses a separate runtime callback. Both paths use the same URI

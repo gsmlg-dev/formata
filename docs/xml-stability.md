@@ -8,7 +8,7 @@
 | Write XML | | `Formata.XML.encode/2` or `encode_to_iodata/2` | `{:ok, bytes_or_iodata}` |
 | Query a tree | `Formata.XML.XPath.compile/2` for expressions and `Formata.XML.XPath.prepare/2` for trees | `Formata.XML.xpath/3` | `{:ok, scalar_or_nodes}` |
 | Query chunks | `Formata.XML.Stream.compile_xpath/2` | `Formata.XML.Stream.xpath/3` | Enumerable of `{:ok, node}` |
-| Transform | `Formata.XML.XSLT.compile/2` | `Formata.XML.transform/3` | `{:ok, utf8_bytes}` |
+| Transform | `Formata.XML.XSLT.compile/2` | `Formata.XML.transform/3` | `{:ok, bytes}` in the selected encoding (default UTF-8) |
 | Transform into a tree | Same stylesheet | `Formata.XML.XSLT.transform_to_document/3` | `{:ok, document}` |
 | Canonicalize | Optional XPath selector | `Formata.XML.canonicalize/2` | `{:ok, utf8_bytes}` |
 | Validate | `Formata.Schema.xml_schema/2` or `Formata.Schema.XMLInference.compile/2` | `Formata.validate/3` | `:ok` |
