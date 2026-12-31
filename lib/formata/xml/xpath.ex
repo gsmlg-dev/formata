@@ -3,7 +3,8 @@ defmodule Formata.XML.XPath do
   Native XPath 1.0 queries on a Formata XML document or element.
 
   Compile once to reuse the same expression and namespace bindings across
-  documents. Compiled queries contain no document state.
+  documents. Compiled queries contain no document state. To reuse the same
+  document index across expressions, call `prepare/2` once.
 
       iex> alias Formata.XML
       iex> {:ok, doc} = XML.decode(~s(<r xmlns="urn:feed"><i>01</i><i>02</i></r>))
@@ -72,11 +73,12 @@ defmodule Formata.XML.XPath do
 
   alias Formata.{Codec, Error}
   alias Formata.XML.{Attribute, Document, Element, Namespaces, Syntax}
-  alias Formata.XML.XPath.{Evaluator, Parser}
+  alias Formata.XML.XPath.{Context, Evaluator, Lexer, Numbers, Parser}
 
   @enforce_keys [:expression]
   defstruct [:expression]
   @opaque t :: %__MODULE__{expression: term()}
+  @type source :: Document.t() | Element.t() | Context.t()
   @type result ::
           [Document.t() | Element.child() | Attribute.t() | Formata.XML.XPath.Namespace.t()]
           | String.t()
@@ -86,6 +88,7 @@ defmodule Formata.XML.XPath do
           | :infinity
           | :negative_infinity
 
+  @defaults %{max_operations: 2_000_000, max_nodes: 250_000, max_string_bytes: 16_777_216}
   @compile_keys [:namespaces, :max_bytes, :max_depth]
 
   @doc "Parses an expression and resolves its prefixes independently of the input tree."
@@ -107,7 +110,11 @@ defmodule Formata.XML.XPath do
           details: %{limit: :max_bytes, max: max, actual: byte_size(expression)}
         )
       else
-        bindings = Map.merge(Namespaces.initial(), Keyword.get(opts, :namespaces, %{}))
+        # Compiled expanded names should not keep a large input buffer alive.
+        bindings =
+          for {prefix, uri} <- Keyword.get(opts, :namespaces, %{}),
+              into: Namespaces.initial(),
+              do: {prefix, Lexer.compact(uri)}
 
         with {:ok, ast} <- Parser.parse(expression, bindings, Keyword.get(opts, :max_depth, 64)),
              do: {:ok, %__MODULE__{expression: ast}}
@@ -116,15 +123,51 @@ defmodule Formata.XML.XPath do
   end
 
   @doc """
+  Index a document or standalone element once for multiple queries.
+
+      iex> alias Formata.XML
+      iex> {:ok, doc} = XML.decode("<r><i n='1'/><i n='2'/></r>")
+      iex> {:ok, ctx} = XML.XPath.prepare(doc)
+      iex> XML.xpath(ctx, "sum(//i/@n)")
+      {:ok, 3.0}
+      iex> XML.xpath(ctx, "count(//i)")
+      {:ok, 2.0}
+
+  Preparation accepts `:id_attributes`, `:max_nodes`, `:max_operations`
+  and `:max_string_bytes`. In-scope namespace nodes are included by default.
+  Pass `namespace_nodes: false` to omit them. In that case queries using
+  the namespace axis, including variable selectors, return an error.
+
+  Each evaluation starts with a fresh operation budget. Per-query limits
+  may tighten the preparation limits. Configure ID attributes only once,
+  at preparation time. Prefix bindings for expressions still belong to
+  compilation. Rebuild the context to query a different document.
+  """
+  @spec prepare(Document.t() | Element.t(), keyword()) ::
+          {:ok, Context.t()} | {:error, Formata.XML.errors()}
+  def prepare(source, opts \\ []) do
+    specs = [{:namespace_nodes, &is_boolean/1, "a boolean"}, identifier_spec() | limit_specs()]
+
+    with :ok <- check(opts, specs) do
+      Evaluator.prepare(
+        source,
+        limits(opts),
+        identifiers(opts),
+        Keyword.get(opts, :namespace_nodes, true)
+      )
+    end
+  end
+
+  @doc """
   Evaluates a string or a compiled query. Compilation options apply only
   to string expressions. Use `Formata.XML.decode/2` to parse XML first.
   """
-  @spec evaluate(Document.t() | Element.t(), binary() | t(), keyword()) ::
+  @spec evaluate(source(), binary() | t(), keyword()) ::
           {:ok, result()} | {:error, Formata.XML.errors()}
   def evaluate(source, expression, opts \\ []), do: execute(source, expression, opts, :value)
 
   @doc false
-  @spec element_path(Document.t() | Element.t(), binary() | t(), keyword()) ::
+  @spec element_path(source(), binary() | t(), keyword()) ::
           {:ok, [Element.t(), ...]} | {:error, Formata.XML.errors()}
   def element_path(source, expression, opts), do: execute(source, expression, opts, :element_path)
 
@@ -140,25 +183,27 @@ defmodule Formata.XML.XPath do
   end
 
   defp execute(source, %__MODULE__{expression: ast}, opts, result) when is_list(opts) do
-    defaults = %{max_operations: 2_000_000, max_nodes: 250_000, max_string_bytes: 16_777_216}
-
     specs = [
-      {:variables, &(is_map(&1) and not is_struct(&1)), "a map of XPath variable bindings"},
-      {:id_attributes, &(is_list(&1) and Enum.all?(&1, fn name -> valid_name?(name) end)),
-       "a list of ID attribute names"}
-      | Enum.map(Map.keys(defaults), &positive/1)
+      {:variables, &(is_map(&1) and not is_struct(&1)), "a map of XPath variable bindings"}
+      | limit_specs()
     ]
+
+    specs = if is_struct(source, Context), do: specs, else: [identifier_spec() | specs]
 
     with :ok <- check(opts, specs),
          {:ok, vars} <- bindings(Keyword.get(opts, :variables, %{})) do
-      identifiers = opts |> Keyword.get(:id_attributes, []) |> MapSet.new(&expanded/1)
+      config =
+        case source do
+          %Context{limits: caps} ->
+            Map.merge(caps, Map.take(Map.new(opts), Map.keys(@defaults)), fn _, cap, value ->
+              min(cap, value)
+            end)
 
-      limits =
-        Map.merge(defaults, Map.new(opts))
-        |> Map.put(:variables, vars)
-        |> Map.put(:id_attributes, identifiers)
+          _ ->
+            Map.put(limits(opts), :id_attributes, identifiers(opts))
+        end
 
-      Evaluator.evaluate(source, ast, limits, result)
+      Evaluator.evaluate(source, ast, Map.put(config, :variables, vars), result)
     end
   end
 
@@ -201,12 +246,7 @@ defmodule Formata.XML.XPath do
   defp binding_value(v)
        when is_float(v) or v in [true, false, :nan, :infinity, :negative_infinity], do: {:ok, v}
 
-  defp binding_value(v) when is_integer(v) do
-    {:ok, v * 1.0}
-  rescue
-    ArithmeticError -> {:ok, if(v < 0, do: :negative_infinity, else: :infinity)}
-  end
-
+  defp binding_value(v) when is_integer(v), do: {:ok, Numbers.from_integer(v)}
   defp binding_value(_), do: :error
 
   defp valid_name?({nil, local}), do: Syntax.valid_ncname?(local)
@@ -230,6 +270,16 @@ defmodule Formata.XML.XPath do
       format: :xml
     )
   end
+
+  defp identifier_spec,
+    do: {:id_attributes, &valid_identifiers?/1, "a list of ID attribute names"}
+
+  defp valid_identifiers?([]), do: true
+  defp valid_identifiers?([name | tail]), do: valid_name?(name) and valid_identifiers?(tail)
+  defp valid_identifiers?(_), do: false
+  defp identifiers(opts), do: opts |> Keyword.get(:id_attributes, []) |> MapSet.new(&expanded/1)
+  defp limit_specs, do: Enum.map(Map.keys(@defaults), &positive/1)
+  defp limits(opts), do: Map.merge(@defaults, Map.take(Map.new(opts), Map.keys(@defaults)))
 
   defp positive(key), do: {key, &(is_integer(&1) and &1 > 0), "a positive integer"}
 

@@ -3,7 +3,45 @@ defmodule Formata.XML.XPath.Evaluator do
 
   alias Formata.Error
   alias Formata.XML.{Attribute, Element, Name, ProcessingInstruction}
-  alias Formata.XML.XPath.{Budget, Index, Namespace, Values}
+  alias Formata.XML.XPath.{Budget, Context, Index, Namespace, Values}
+
+  def prepare(source, limits, id_attributes, namespaces?) do
+    budget = Budget.new(Map.merge(limits, %{id_attributes: id_attributes, max_text_size: 0}))
+    {index, id, budget} = build(source, budget, namespaces?)
+
+    {:ok,
+     %Context{
+       index: index,
+       id: id,
+       ids: budget.ids,
+       limits: limits,
+       max_text_size: budget.max_text_size,
+       namespace_nodes: namespaces?
+     }}
+  catch
+    {:xpath_error, code, message, details} ->
+      Error.error(:transform, code, message, backend: __MODULE__, format: :xml, details: details)
+  end
+
+  defp build(source, budget, namespaces?) do
+    budget = if namespaces?, do: budget, else: Map.put(budget, :scope, nil)
+    Index.build(source, budget)
+  end
+
+  defp index(%Context{} = prepared, budget, namespaces?) do
+    if namespaces? and not prepared.namespace_nodes do
+      throw(
+        {:xpath_error, :namespace_axis_unavailable,
+         "prepare with namespace_nodes: true to query the namespace axis", %{}}
+      )
+    end
+
+    Budget.check(budget, :max_nodes, tuple_size(prepared.index))
+    Budget.check(budget, :max_string_bytes, prepared.max_text_size)
+    {prepared.index, prepared.id, Map.put(budget, :ids, prepared.ids)}
+  end
+
+  defp index(source, budget, namespaces?), do: build(source, budget, namespaces?)
 
   # Internally every node-set is a sorted list of unique occurrence IDs.
   # Scalars are never lists. Materialize the original ASTs only at the edge.
@@ -17,9 +55,7 @@ defmodule Formata.XML.XPath.Evaluator do
           _ -> false
         end)
 
-    budget = Budget.new(limits)
-    budget = if ns?, do: budget, else: Map.put(budget, :scope, nil)
-    {index, id, budget} = Index.build(source, budget)
+    {index, id, budget} = index(source, Budget.new(limits), ns?)
     context = %{index: index, id: id, position: 1, size: 1, variables: %{}}
 
     {variables, budget} =
@@ -113,20 +149,7 @@ defmodule Formata.XML.XPath.Evaluator do
         expr -> eval(expr, context, budget)
       end
 
-    Enum.reduce_while(steps, {nodes(ids), budget}, fn
-      _, {[], _} = empty ->
-        {:halt, empty}
-
-      {axis, test, predicates}, {ids, budget} ->
-        {selected, budget} =
-          Enum.reduce(ids, {[], budget}, fn id, {acc, budget} ->
-            {matches, budget} = Index.select(context.index, id, axis, test, budget)
-            {filtered, budget} = filter(matches, predicates, context, budget)
-            {Enum.reverse(filtered, acc), budget}
-          end)
-
-        {:cont, ordered(selected, budget)}
-    end)
+    walk(steps, nodes(ids), context, budget)
   end
 
   defp run({:filter, expr, predicates}, context, budget) do
@@ -158,7 +181,10 @@ defmodule Formata.XML.XPath.Evaluator do
 
     cond do
       op == "|" ->
-        ordered(nodes(a) ++ nodes(b), budget)
+        a = nodes(a)
+        b = nodes(b)
+        budget = Budget.charge(budget, length(a) + length(b))
+        {:lists.umerge(a, b), budget}
 
       op in ["=", "!=", "<", "<=", ">", ">="] ->
         compare(op, a, b, context, budget)
@@ -174,6 +200,61 @@ defmodule Formata.XML.XPath.Evaluator do
   defp run(text, _, budget) when is_binary(text), do: {text, Budget.string(budget, text)}
   defp run(n, _, budget), do: {n, budget}
 
+  defp walk([], ids, _, budget), do: {ids, budget}
+  defp walk(_, [], _, budget), do: {[], budget}
+
+  # The abbreviated //child-test path can scan descendants directly.
+  # Keep predicates on the child step scoped to each individual parent.
+  defp walk([{:descendant_or_self, :node, []}, {:child, test, []} | tail], ids, ctx, budget),
+    do: walk([{:descendant, test, []} | tail], ids, ctx, budget)
+
+  # A single axis has unique occurrences, already in forward or reverse
+  # document order. Apply predicates before normalizing reverse axes.
+  defp walk([{axis, test, predicates} | tail], [id], ctx, budget) do
+    {ids, budget} = step(ctx, id, axis, test, predicates, budget)
+    budget = Budget.charge(budget, length(ids))
+
+    ids =
+      if axis in [:ancestor, :ancestor_or_self, :preceding, :preceding_sibling],
+        do: Enum.reverse(ids),
+        else: ids
+
+    walk(tail, ids, ctx, budget)
+  end
+
+  # Overlapping descendant searches only need the outermost ranges. The
+  # first scan already covered all descendant matches inside its subtree.
+  defp walk([{:descendant, test, []} | tail], ids, ctx, budget) do
+    {rev, _, budget} =
+      Enum.reduce(ids, {[], 0, budget}, fn id, {acc, stop, budget} ->
+        if id < stop do
+          {acc, stop, Budget.charge(budget)}
+        else
+          {matches, budget} = Index.select(ctx.index, id, :descendant, test, budget)
+          {Enum.reverse(matches, acc), Index.subtree_end(ctx.index, id), budget}
+        end
+      end)
+
+    walk(tail, Enum.reverse(rev), ctx, Budget.charge(budget, length(rev)))
+  end
+
+  defp walk([{axis, test, predicates} | tail], ids, ctx, budget) do
+    {selected, budget} =
+      Enum.reduce(ids, {[], budget}, fn id, {acc, budget} ->
+        {filtered, budget} = step(ctx, id, axis, test, predicates, budget)
+        {Enum.reverse(filtered, acc), budget}
+      end)
+
+    {ids, budget} = ordered(selected, budget)
+    walk(tail, ids, ctx, budget)
+  end
+
+  defp step(ctx, id, axis, test, predicates, budget) do
+    take = if match?([1.0 | _], predicates), do: :first, else: :all
+    {matches, budget} = Index.select(ctx.index, id, axis, test, budget, take)
+    filter(matches, predicates, ctx, budget)
+  end
+
   defp ordered(ids, budget) do
     budget = Budget.charge(budget, length(ids))
     {:lists.usort(ids), budget}
@@ -184,10 +265,21 @@ defmodule Formata.XML.XPath.Evaluator do
 
   # A new context size and new 1-based positions are computed after each
   # predicate. Step predicates run before ordering or union across parents.
+  defp filter(ids, [], _, budget), do: {ids, budget}
+
   defp filter(ids, predicates, context, budget) do
     Enum.reduce_while(predicates, {ids, budget}, fn
       _, {[], _} = empty ->
         {:halt, empty}
+
+      n, {ids, budget} when is_float(n) ->
+        size = length(ids)
+        budget = Budget.charge(budget, size)
+
+        selected =
+          if n >= 1 and n <= size and trunc(n) == n, do: [Enum.at(ids, trunc(n) - 1)], else: []
+
+        {:cont, {selected, budget}}
 
       predicate, {ids, budget} ->
         context = Map.put_new(%{context | size: length(ids)}, :current, context.id)
@@ -247,7 +339,11 @@ defmodule Formata.XML.XPath.Evaluator do
 
       "!=" ->
         {s, budget} = Index.string(context.index, hd(a), budget)
-        any_string(b ++ tl(a), context, budget, &(&1 != s))
+
+        case any_string(b, context, budget, &(&1 != s)) do
+          {true, _} = found -> found
+          {false, budget} -> any_string(tl(a), context, budget, &(&1 != s))
+        end
 
       _ ->
         {bound, budget} =

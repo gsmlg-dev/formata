@@ -97,6 +97,13 @@ defmodule Formata.XMLFuzz do
     {:ok, plan} = XPath.compile(expr)
     {:ok, value} = XML.xpath(doc, plan)
     {:ok, ^value} = XML.xpath(doc, expr)
+    {:ok, ctx} = XPath.prepare(doc)
+    {:ok, ^value} = XML.xpath(ctx, plan)
+    {:ok, ^value} = XML.xpath(ctx, expr)
+    {:ok, previous} = XML.xpath(ctx, "count(//i/preceding-sibling::i[1])")
+    true = previous == n - 1
+    {:ok, same} = XML.xpath(ctx, "count(//i | //i[1] | //i[last()])")
+    true = same == n
 
     # Byte mutations deliberately include invalid UTF-8 and truncated markup.
     # A valid mutation must still satisfy the API contract.

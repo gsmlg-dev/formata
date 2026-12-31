@@ -26,7 +26,7 @@ defmodule Formata.XML.XPath.Values do
   def number(true), do: 1.0
   def number(false), do: 0.0
   def number(input) when is_binary(input), do: Numbers.parse(input)
-  def number(n) when is_integer(n), do: n * 1.0
+  def number(n) when is_integer(n), do: Numbers.from_integer(n)
   def number(n), do: n
 
   @spec string(scalar) :: binary

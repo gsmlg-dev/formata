@@ -72,7 +72,7 @@ defmodule Formata.XML do
   defdelegate from_map(map, opts \\ []), to: Mapping
 
   @doc "Evaluates a string or compiled XPath query. See `Formata.XML.XPath.evaluate/3`."
-  @spec xpath(Query.source(), binary | Formata.XML.XPath.t(), keyword) ::
+  @spec xpath(Formata.XML.XPath.source(), binary | Formata.XML.XPath.t(), keyword) ::
           {:ok, Formata.XML.XPath.result()} | {:error, errors}
   defdelegate xpath(source, expression, opts \\ []), to: Formata.XML.XPath, as: :evaluate
 

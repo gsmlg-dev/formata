@@ -338,11 +338,17 @@ input. The streaming API never silently loads the full tree.
 `Formata.XML.XPath` implements [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/).
 The lexer and precedence parser produce an immutable expression. Compilation
 resolves prefix bindings once and checks function arity. Document names and
-expression identifiers stay binaries. Each call builds a private index of
+expression identifiers stay binaries. Direct evaluation builds a private index of
 document-order positions, parent links, previous siblings and subtree bounds.
 This gives equal-looking siblings distinct identities without modifying the
 XML structs. The XPath view merges adjacent text and CDATA and omits empty
 text. Selecting an element returns its original AST with CDATA intact.
+
+`Formata.XML.XPath.prepare/2` retains this index, the tree and the ID table
+in an immutable context. Each query starts with fresh variables and counters.
+A query can lower the limits imposed by the context. Direct descendant scans
+skip overlapping subtrees when the step has no predicates. A leading literal
+`[1]` can stop at the first match in axis order.
 
 Step predicates apply to each context separately in axis order. A reverse
 axis therefore counts from the nearest node. The evaluator orders and
@@ -353,8 +359,10 @@ constructing a Cartesian product. Every nested evaluation consumes the same
 per-call operation budget.
 
 Namespace nodes appear before attributes in the index. Each element gets
-a distinct occurrence for every in-scope binding. Queries that never use
-the namespace axis omit these entries. The `id()` lookup uses `xml:id`
+a distinct occurrence for every in-scope binding. Direct queries omit these
+entries when the namespace axis is unused. Prepared contexts include them
+by default. Pass `namespace_nodes: false` to omit them and reject queries
+that need this axis. The `id()` lookup uses `xml:id`
 plus caller-declared ID attribute names. The parser never loads a DTD.
 Variable references are resolved by expanded name. A compiled query used
 as a binding shares the index and operation budget with the main expression.

@@ -24,27 +24,84 @@ defmodule Formata.XML.XPath.Index do
     defstruct [:node, :parent, :previous, :first_attribute, :first_child, :stop]
   end
 
-  def build(%Element{} = root, budget) do
-    {index, _, budget} = build(%Document{root: root}, budget)
-    {index, 1, budget}
-  end
+  def build(%Element{} = root, budget), do: build_document(%Document{root: root}, 1, budget)
 
-  def build(%Document{root: %Element{} = root, prolog: before, epilog: after_root} = doc, budget)
-      when is_list(before) and is_list(after_root) do
+  def build(%Document{} = doc, budget), do: build_document(doc, 0, budget)
+  def build(_, _), do: invalid()
+
+  defp build_document(
+         %Document{root: %Element{} = root, prolog: before, epilog: after_root} = doc,
+         initial_id,
+         budget
+       )
+       when is_list(before) and is_list(after_root) do
     budget =
       Map.merge(%{scope: Namespaces.initial(), ids: %{}, id_attributes: MapSet.new()}, budget)
+
+    inherited = budget.scope
+
+    scope =
+      cond do
+        is_nil(inherited) -> nil
+        initial_id == 1 -> namespace_scope(detached_bindings(root, budget), inherited)
+        true -> namespace_scope(%{}, inherited)
+      end
+
+    budget = %{budget | scope: scope}
 
     Budget.check(budget, :max_nodes, 1)
     {prolog, prev, next, budget} = sequence(before, :misc, 0, nil, 1, budget, [])
     {tree, stop, budget} = visit(root, 0, prev, next, budget)
     {epilog, _, stop, budget} = sequence(after_root, :misc, 0, next, stop, budget, [])
     first = %Entry{node: doc, first_child: 1, stop: stop}
-    {List.to_tuple(List.flatten([first, prolog, tree, epilog])), 0, budget}
+
+    {List.to_tuple(List.flatten([first, prolog, tree, epilog])), initial_id,
+     %{budget | scope: inherited}}
   end
 
-  def build(_, _), do: invalid()
+  defp build_document(_, _, _), do: invalid()
+
+  # A detached element retains expanded names, but not declarations made
+  # on ancestors. Recover only bindings used by this element and its own
+  # attributes. Never add declarations to the caller's original AST.
+  defp detached_bindings(
+         %Element{name: %Name{} = name, attributes: attrs, namespaces: local},
+         budget
+       )
+       when is_list(attrs) and is_map(local) and not is_struct(local) do
+    Budget.check(budget, :max_nodes, 1 + map_size(local))
+
+    attrs
+    |> bind_attributes(bind(local, name), 2, budget)
+    |> Map.drop(Map.keys(local))
+  end
+
+  defp detached_bindings(_, _), do: invalid()
+
+  defp bind_attributes([], scope, _, _), do: scope
+
+  defp bind_attributes([%Attribute{name: %Name{} = attr} | rest], scope, count, budget) do
+    Budget.check(budget, :max_nodes, count + 1)
+    scope = if is_nil(attr.prefix), do: scope, else: bind(scope, attr)
+    bind_attributes(rest, scope, count + 1, budget)
+  end
+
+  defp bind_attributes(_, _, _, _), do: invalid()
+
+  defp bind(scope, %Name{uri: nil, prefix: nil}), do: scope
+
+  defp bind(scope, %Name{uri: uri, prefix: prefix}) when is_binary(uri) and uri != "" do
+    case Map.fetch(scope, prefix) do
+      {:ok, ^uri} -> scope
+      :error -> Map.put(scope, prefix, uri)
+      _ -> invalid()
+    end
+  end
+
+  defp bind(_, _), do: invalid()
 
   def node_at(index, id), do: elem(index, id).node
+  def subtree_end(index, id), do: elem(index, id).stop
 
   defp visit(
          %Element{name: %Name{} = name, children: kids, attributes: attrs} = node,
@@ -83,6 +140,29 @@ defmodule Formata.XML.XPath.Index do
        when is_map(local) and not is_struct(local) do
     Budget.check(budget, :max_nodes, id + map_size(local))
 
+    scope =
+      if map_size(local) == 0,
+        do: budget.scope,
+        else: namespace_scope(local, elem(budget.scope, 0))
+
+    {bindings, nodes} = scope
+    start = id + 1 + map_size(bindings)
+    Budget.check(budget, :max_nodes, start)
+
+    entries =
+      Enum.with_index(nodes, fn node, offset ->
+        slot = id + 2 + offset
+        %Entry{node: node, parent: id, first_child: slot, stop: slot}
+      end)
+
+    {entries, start, %{budget | scope: scope}}
+  end
+
+  defp namespaces(_, _, _), do: invalid()
+
+  # Only a changed scope needs resolution and sorting. The immutable node
+  # values are shared, while every owner gets its own occurrence IDs.
+  defp namespace_scope(local, inherited) do
     declarations =
       Enum.map(local, fn
         {prefix, uri} when is_binary(uri) ->
@@ -99,27 +179,17 @@ defmodule Formata.XML.XPath.Index do
       end)
 
     scope =
-      case Namespaces.resolve("r", declarations, budget.scope) do
+      case Namespaces.resolve("r", declarations, inherited) do
         {:ok, _, _, _, scope} -> scope
         _ -> invalid()
       end
 
-    start = id + 1 + map_size(scope)
-    Budget.check(budget, :max_nodes, start)
+    nodes =
+      for {prefix, uri} <- Enum.sort(scope),
+          do: %Namespace{prefix: prefix || "", uri: uri}
 
-    bindings =
-      scope
-      |> Enum.sort()
-      |> Enum.with_index(id + 1)
-      |> Enum.map(fn {{prefix, uri}, slot} ->
-        node = %Namespace{prefix: prefix || "", uri: uri}
-        %Entry{node: node, parent: id, first_child: slot + 1, stop: slot + 1}
-      end)
-
-    {bindings, start, %{budget | scope: scope}}
+    {scope, nodes}
   end
-
-  defp namespaces(_, _, _), do: invalid()
 
   defp sequence([], _, _, prev, id, budget, acc), do: {Enum.reverse(acc), prev, id, budget}
 
@@ -130,6 +200,15 @@ defmodule Formata.XML.XPath.Index do
     if text == "" do
       sequence(tail, kind, parent, prev, id, budget, acc)
     else
+      budget =
+        case budget do
+          %{max_text_size: max} when byte_size(text) > max ->
+            %{budget | max_text_size: byte_size(text)}
+
+          _ ->
+            budget
+        end
+
       leaf(text, tail, kind, parent, prev, id, budget, acc)
     end
   end
@@ -265,14 +344,14 @@ defmodule Formata.XML.XPath.Index do
   end
 
   defp collect_text(index, id, stop, acc, bytes, budget) do
-    case node_at(index, id) do
-      text when is_binary(text) ->
+    case elem(index, id) do
+      %Entry{node: text} when is_binary(text) ->
         size = bytes + byte_size(text)
         Budget.check(budget, :max_string_bytes, size)
         collect_text(index, id + 1, stop, [text | acc], size, budget)
 
-      _ ->
-        collect_text(index, id + 1, stop, acc, bytes, budget)
+      entry ->
+        collect_text(index, entry.first_child, stop, acc, bytes, budget)
     end
   end
 
@@ -282,7 +361,7 @@ defmodule Formata.XML.XPath.Index do
     entry = elem(index, id)
     budget = Budget.charge(budget, entry.first_child - id)
 
-    case find_lang(index, id + 1, entry.first_child) do
+    case find_lang(index, entry.first_attribute || entry.first_child, entry.first_child) do
       nil -> language(index, entry.parent, budget)
       value -> {value, Budget.string(budget, value)}
     end
@@ -305,7 +384,8 @@ defmodule Formata.XML.XPath.Index do
 
   # Materialize candidates in axis order so reverse-axis predicates see
   # the closest preceding node first. Exclude attributes from tree axes.
-  def select(index, id, axis, test, budget) do
+  # A leading literal [1] needs only the first *matching* candidate.
+  def select(index, id, axis, test, budget, take \\ :all) do
     entry = elem(index, id)
     budget = Budget.charge(budget)
 
@@ -320,35 +400,35 @@ defmodule Formata.XML.XPath.Index do
         one(node_at(index, entry.parent), entry.parent, test, budget)
 
       :namespace when is_struct(entry.node, Element) ->
-        scan(index, id + 1, entry.first_attribute, :namespace, test, budget, [])
+        scan(index, id + 1, entry.first_attribute, :namespace, test, budget, [], take)
 
       :attribute when is_struct(entry.node, Element) ->
-        scan(index, entry.first_attribute, entry.first_child, :attribute, test, budget, [])
+        scan(index, entry.first_attribute, entry.first_child, :attribute, test, budget, [], take)
 
       axis when axis in [:attribute, :namespace] ->
         {[], budget}
 
       :child ->
-        scan(index, entry.first_child, entry.stop, :child, test, budget, [])
+        scan(index, entry.first_child, entry.stop, :child, test, budget, [], take)
 
       :descendant ->
-        scan(index, entry.first_child, entry.stop, :forward, test, budget, [])
+        scan(index, entry.first_child, entry.stop, :forward, test, budget, [], take)
 
       :descendant_or_self ->
         first = if matches?(entry.node, test, :element), do: [id], else: []
-        scan(index, entry.first_child, entry.stop, :forward, test, budget, first)
+        scan(index, entry.first_child, entry.stop, :forward, test, budget, first, take)
 
       :following ->
-        scan(index, entry.stop, tuple_size(index), :forward, test, budget, [])
+        scan(index, entry.stop, tuple_size(index), :forward, test, budget, [], take)
 
       :preceding ->
-        scan(index, id - 1, -1, {:preceding, id}, test, budget, [])
+        scan(index, id - 1, -1, {:preceding, id}, test, budget, [], take)
 
       :ancestor ->
-        scan(index, entry.parent, nil, :ancestor, test, budget, [])
+        scan(index, entry.parent, nil, :ancestor, test, budget, [], take)
 
       :ancestor_or_self ->
-        scan(index, id, nil, :ancestor, test, budget, [])
+        scan(index, id, nil, :ancestor, test, budget, [], take)
 
       _
       when is_nil(entry.parent) or is_struct(entry.node, Attribute) or
@@ -356,10 +436,10 @@ defmodule Formata.XML.XPath.Index do
         {[], budget}
 
       :preceding_sibling ->
-        scan(index, entry.previous, nil, :previous, test, budget, [])
+        scan(index, entry.previous, nil, :previous, test, budget, [], take)
 
       :following_sibling ->
-        scan(index, entry.stop, elem(index, entry.parent).stop, :child, test, budget, [])
+        scan(index, entry.stop, elem(index, entry.parent).stop, :child, test, budget, [], take)
     end
   end
 
@@ -367,36 +447,38 @@ defmodule Formata.XML.XPath.Index do
     if matches?(node, test, :element), do: {[id], budget}, else: {[], budget}
   end
 
-  defp scan(_, stop, stop, _, _, budget, acc), do: {Enum.reverse(acc), budget}
+  defp scan(_, _, _, _, _, budget, [_] = acc, :first), do: {acc, budget}
+  defp scan(_, stop, stop, _, _, budget, acc, _), do: {Enum.reverse(acc), budget}
 
-  defp scan(index, id, stop, mode, test, budget, acc) do
+  defp scan(index, id, stop, mode, test, budget, acc, take) do
     entry = elem(index, id)
 
-    next =
-      case mode do
-        :child -> entry.stop
-        :ancestor -> entry.parent
-        :previous -> entry.previous
-        {:preceding, _} -> id - 1
-        _ -> id + 1
-      end
-
-    include =
-      case mode do
-        :forward ->
-          not is_struct(entry.node, Attribute) and not is_struct(entry.node, Namespace)
-
-        {:preceding, start} ->
-          entry.stop <= start and not is_struct(entry.node, Attribute) and
-            not is_struct(entry.node, Namespace)
-
-        _ ->
-          true
-      end
-
+    {next, cost, include} = advance(index, id, entry, mode)
     acc = if include and matches?(entry.node, test, mode), do: [id | acc], else: acc
-    scan(index, next, stop, mode, test, Budget.charge(budget), acc)
+    scan(index, next, stop, mode, test, Budget.charge(budget, cost), acc, take)
   end
+
+  # A tree axis can jump over all attributes and namespace nodes of
+  # one owner. Charge the covered positions as before, even on a jump.
+  defp advance(index, id, entry, :forward) do
+    if is_struct(entry.node, Attribute) or is_struct(entry.node, Namespace) do
+      next = elem(index, entry.parent).first_child
+      {next, next - id, false}
+    else
+      {entry.first_child, entry.first_child - id, true}
+    end
+  end
+
+  defp advance(_, id, entry, {:preceding, start}) do
+    if is_struct(entry.node, Attribute) or is_struct(entry.node, Namespace),
+      do: {entry.parent, id - entry.parent, false},
+      else: {id - 1, 1, entry.stop <= start}
+  end
+
+  defp advance(_, _, entry, :child), do: {entry.stop, 1, true}
+  defp advance(_, _, entry, :ancestor), do: {entry.parent, 1, true}
+  defp advance(_, _, entry, :previous), do: {entry.previous, 1, true}
+  defp advance(_, id, _, _), do: {id + 1, 1, true}
 
   defp matches?(_, :node, _), do: true
   defp matches?(value, :text, _), do: is_binary(value)

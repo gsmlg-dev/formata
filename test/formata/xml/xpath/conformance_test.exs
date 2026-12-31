@@ -242,8 +242,11 @@ defmodule Formata.XML.XPath.ConformanceTest do
     expected = JSON.decode!(output)
     assert length(expected) == length(expressions)
 
+    {:ok, context} = XML.XPath.prepare(doc)
+
     for {expr, reference} <- Enum.zip(expressions, expected) do
       actual = values(doc, expr)
+      assert actual === values(context, expr), "prepared query changed the result for #{expr}"
 
       assert actual === reference,
              "#{expr}: expected #{inspect(reference)}, got #{inspect(actual)}"

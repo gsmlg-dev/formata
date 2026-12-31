@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-31
+
+### XPath 1.0
+
+- Reuse a document index and ID table across queries with `Formata.XML.XPath.prepare/2`. Each evaluation has independent variables and resource counters. Set `namespace_nodes: false` to omit namespace nodes when the namespace axis is unused.
+- Reduce repeated traversal for descendant and sibling queries, first-position predicates and unions while preserving document order and node identity.
+- Round large integer variables consistently with decimal literals. Recover namespace bindings used by a detached root and its prefixed attributes, and improve syntax error positions for malformed qualified names.
+- Add a reproducible benchmark and an offline check of 327 libxml2 XPath cases in both direct and prepared modes. Track 315 matches and assert the expected behavior for 10 exponent literals and 2 large integer strings.
+
 ## [0.20.0] - 2026-12-31
 
 ### XSLT 1.0 compatibility

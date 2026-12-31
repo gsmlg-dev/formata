@@ -3,11 +3,20 @@ defmodule Formata.XML.XPath.Lexer do
 
   alias Formata.XML.Syntax
 
+  # A reusable query or prefix binding can be a slice of a large input.
+  # Detach once before taking sub-binaries for names and literals.
+  @spec compact(binary) :: binary
+  def compact(source) do
+    if :binary.referenced_byte_size(source) > 2 * byte_size(source),
+      do: :binary.copy(source),
+      else: source
+  end
+
   # Distinguish a wildcard and an element named "div" from arithmetic operators
   # in the previous token's context (XPath 1.0 §3.7). Keep original offsets.
   @spec tokens(binary) :: {:ok, list} | {:error, atom, binary, non_neg_integer}
   def tokens(source) do
-    {:ok, scan(source, byte_size(source), false, [])}
+    {:ok, scan(compact(source), byte_size(source), false, [])}
   catch
     {__MODULE__, code, message, left} ->
       {:error, code, message, byte_size(source) - left}
@@ -81,8 +90,12 @@ defmodule Formata.XML.XPath.Lexer do
 
       {prefix, ":" <> tail} ->
         case Syntax.take_ncname(tail) do
-          {"", _} -> fail(tail, :syntax, "expected a local name after the namespace prefix")
-          {local, rest} -> {{:name, prefix, local}, rest}
+          {"", _} ->
+            if tail != "", do: validate_character(tail)
+            fail(tail, :syntax, "expected a local name after the namespace prefix")
+
+          {local, rest} ->
+            {{:name, prefix, local}, rest}
         end
 
       {local, rest} ->

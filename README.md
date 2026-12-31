@@ -17,7 +17,7 @@ It is a plain functional library: no processes, no global state, no caches.
 ```elixir
 def deps do
   [
-    {:formata, "~> 0.20.0"}
+    {:formata, "~> 0.21.0"}
   ]
 end
 ```
@@ -573,8 +573,10 @@ iex> Formata.XML.xpath(doc, "number(id($key))", variables: %{"key" => "x"})
 {:ok, 42.0}
 ```
 
-See `Formata.XML.XPath` for node-set variables, resource limits and the
-DTD-free ID model. Extension functions are unsupported.
+For several queries on the same tree, call `Formata.XML.XPath.prepare/2`
+once and pass the returned context to `Formata.XML.xpath/3`. The
+[XPath guide](docs/xpath.md) covers index reuse, node-set variables,
+resource limits and the DTD-free ID model. Extension functions are unsupported.
 
 ### XSLT transformations
 

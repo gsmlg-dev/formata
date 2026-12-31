@@ -6,6 +6,18 @@ defmodule Formata.XML.XPath.Numbers do
   @type t :: float | :nan | :infinity | :negative_infinity
   defguardp infinity(x) when x in [:infinity, :negative_infinity]
 
+  # For bignums the VM's mixed integer/float arithmetic can lose the low
+  # bits that distinguish a midpoint from its next neighbour. Use the same
+  # rounding path as a decimal literal, bounded to at most 309 digits.
+  @exact Integer.pow(2, 53)
+  @overflow Integer.pow(2, 1024) - Integer.pow(2, 970)
+  @spec from_integer(integer) :: t()
+  def from_integer(n) when n >= -@exact and n <= @exact, do: n * 1.0
+  def from_integer(n) when n >= @overflow, do: :infinity
+  def from_integer(n) when n <= -@overflow, do: :negative_infinity
+  def from_integer(n) when n < 0, do: -from_integer(-n)
+  def from_integer(n), do: finite(Integer.to_string(n), "0")
+
   @spec parse(binary) :: t()
   def parse(input) do
     case skip_space(input) do

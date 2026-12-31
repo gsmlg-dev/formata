@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Read a tree | | `Formata.XML.decode/2` | `{:ok, document}` |
 | Write XML | | `Formata.XML.encode/2` or `encode_to_iodata/2` | `{:ok, bytes_or_iodata}` |
-| Query a tree | `Formata.XML.XPath.compile/2` | `Formata.XML.xpath/3` | `{:ok, scalar_or_nodes}` |
+| Query a tree | `Formata.XML.XPath.compile/2` for expressions and `Formata.XML.XPath.prepare/2` for trees | `Formata.XML.xpath/3` | `{:ok, scalar_or_nodes}` |
 | Query chunks | `Formata.XML.Stream.compile_xpath/2` | `Formata.XML.Stream.xpath/3` | Enumerable of `{:ok, node}` |
 | Transform | `Formata.XML.XSLT.compile/2` | `Formata.XML.transform/3` | `{:ok, utf8_bytes}` |
 | Transform into a tree | Same stylesheet | `Formata.XML.XSLT.transform_to_document/3` | `{:ok, document}` |
@@ -15,8 +15,9 @@
 | Infer an XSD | | `Formata.Schema.infer_xml_schema/2` or `Formata.Schema.XMLInference.generate/2` | `{:ok, document_or_bytes}` |
 
 Compiled queries, stylesheets and schemas can be shared by concurrent callers.
-Each run owns its indexes, variables and resource counters. Keep source text
-or the document if you need to recompile after an upgrade. Compiled internal
+An optional prepared XPath context shares the tree index across evaluations.
+Each run owns its variables and resource counters. Keep source text or the
+document to recompile or rebuild a context after an upgrade. Compiled internal
 representations and generated names are implementation details. Compile
 namespace bindings and module resolution into a plan before reusing it.
 
